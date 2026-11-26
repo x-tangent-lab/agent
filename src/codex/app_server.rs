@@ -227,20 +227,21 @@ impl Threaded {
     }
 }
 
-/// The decision that allows a request and what is like it from now on,
-/// among the ones that Codex offers for this request: for the session, or
-/// with the rule that Codex proposes for the commands of this kind. Where
-/// it offers neither, the one that allows this request alone.
-fn lasting(request: &Value) -> Value {
+/// The decision that allows a request and what is like it for the rest of
+/// the session, when Codex offers it for this request. Otherwise the one
+/// that allows this request alone.
+///
+/// Codex may also offer to allow with a rule for the commands of this
+/// kind. That rule is written to the settings of Codex, where it outlasts
+/// the program, so it is never taken.
+fn lasting(request: &Value) -> &'static str {
     let offered = request["availableDecisions"].as_array();
-    let offered = || offered.into_iter().flatten();
-    let for_the_session = offered().find(|decision| *decision == "acceptForSession");
-    let with_a_rule =
-        offered().find(|decision| decision.get("acceptWithExecpolicyAmendment").is_some());
-    for_the_session
-        .or(with_a_rule)
-        .cloned()
-        .unwrap_or_else(|| json!("accept"))
+    let for_the_session = |decision: &Value| *decision == "acceptForSession";
+    if offered.into_iter().flatten().any(for_the_session) {
+        "acceptForSession"
+    } else {
+        "accept"
+    }
 }
 
 impl Chat for Threaded {

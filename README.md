@@ -47,10 +47,10 @@ What the agent may do without asking has three levels. The one in the middle is 
 | Antigravity | Its default mode: it asks before edits and commands. | Its mode that accepts edits. | Every guard off. |
 | Any other agent of the protocol | It asks as it is set to, and the caller answers each request. | The session allows by itself what stays in the folder and runs nothing: to read, to search, and to change, move or delete a file. | The session allows by itself all that the agent asks for. |
 
-An answer that allows from now on is what each CLI offers for the request it answers, and a plain allow where the CLI offers nothing of the kind:
+An answer that allows from now on is what each CLI offers for the request it answers, and a plain allow where the CLI offers nothing of the kind. Nothing of it outlasts the run of the program:
 
 - **Claude Code** suggests rules with a request. They are taken for this run of its program, and none is written to a file of settings.
-- **Codex** offers to allow for the session, or with a rule for the commands of this kind.
+- **Codex** offers to allow for the session, for some requests. It also offers to allow with a rule for the commands of this kind, which is never taken: Codex writes that rule to its settings, where it would outlast the run.
 - **Antigravity** offers an option that holds from now on, for some requests.
 
 ## The command

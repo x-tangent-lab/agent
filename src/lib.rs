@@ -117,6 +117,9 @@ pub enum Decision {
     /// Allow, and do not ask again for what is like it for as long as the
     /// program runs, as far as its CLI offers that for this request. Where
     /// it offers nothing of the kind, this is [`Decision::Allow`].
+    ///
+    /// Nothing of it outlasts the program: what a CLI offers to keep in
+    /// its settings is not taken.
     AllowAlways,
     Deny,
 }

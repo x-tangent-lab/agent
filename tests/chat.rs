@@ -450,13 +450,14 @@ fn allowing_from_now_on_takes_what_each_cli_offers_for_it() {
         assert_eq!(answer[0]["response"]["response"], expected, "{id}");
     }
 
-    // Codex offers decisions with each request: one for the session, or one
-    // with a rule for the commands of this kind.
+    // Codex offers decisions with each request. The one for the session is
+    // taken. The one with a rule for the commands of this kind never is:
+    // Codex writes that rule to its settings, where it outlasts the run.
     let mut session = chat(Cli::Codex);
     session.opening();
     let rule = json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["ls"]}});
     for (id, offered, taken) in [
-        (1, json!(["accept", rule, "cancel"]), rule.clone()),
+        (1, json!(["accept", rule, "cancel"]), json!("accept")),
         (
             2,
             json!(["accept", rule, "acceptForSession"]),
