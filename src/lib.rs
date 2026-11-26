@@ -50,9 +50,11 @@ pub struct Needs {
     /// those of its telemetry, and works without them.
     pub destinations: &'static [(&'static str, u16)],
     /// The file that holds its login on Linux, from the home folder of the
-    /// user it runs as. It keeps its conversations and its settings under
-    /// that home folder too.
+    /// user it runs as. It keeps its settings under that home folder too.
     pub login: &'static str,
+    /// The folder that holds its conversations, from that home folder: one
+    /// that is to be resumed has to be there, under the id it has.
+    pub conversations: &'static str,
     /// The environment that keeps it from replacing itself with a newer
     /// version.
     pub no_update: &'static [(&'static str, &'static str)],

@@ -14,6 +14,7 @@ pub(crate) const NEEDS: Needs = Needs {
         ("oauth2.googleapis.com", 443),
     ],
     login: ".gemini/antigravity-cli/antigravity-oauth-token",
+    conversations: ".gemini/antigravity-cli/conversations",
     no_update: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
 };
 

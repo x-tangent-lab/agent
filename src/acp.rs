@@ -34,6 +34,7 @@ pub(crate) struct Agent {
 pub(crate) const NEEDS: Needs = Needs {
     destinations: &[],
     login: "",
+    conversations: "",
     no_update: &[],
 };
 

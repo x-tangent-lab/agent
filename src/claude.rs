@@ -14,6 +14,7 @@ use crate::{
 pub(crate) const NEEDS: Needs = Needs {
     destinations: &[("api.anthropic.com", 443)],
     login: ".claude/.credentials.json",
+    conversations: ".claude/projects",
     no_update: &[("DISABLE_AUTOUPDATER", "1")],
 };
 

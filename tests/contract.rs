@@ -22,7 +22,7 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{self, Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -87,8 +87,10 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
 
     // One prompt: the agent reads a file and follows the instructions.
     let mut program = start(Mode::OneShot, &new, "one-shot");
-    let prompt = "Read the file hello.txt, then reply with the name of the cat and the \
-        secret word.";
+    // No command is to be run for it: a one-shot run denies what the agent
+    // asks for, and a command is asked for.
+    let prompt = "Read the file hello.txt with your tool that reads a file, not with a \
+        command, then reply with the name of the cat and the secret word.";
     let events = program.turn(prompt, Decision::Deny, None);
     assert!(program.end().success(), "{events:?}");
     assert!(said(&events).contains("Biscuit"), "{events:?}");
@@ -100,6 +102,16 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
     let used = |event: &Event| matches!(event, Event::Usage(usage) if usage.input > 0);
     assert!(events.iter().any(used), "{events:?}");
     let id = conversation(&events).expect("the conversation has an id");
+    // The CLI keeps the conversation where the library says it does, under
+    // its id.
+    let kept = cli.needs().conversations;
+    if !kept.is_empty() {
+        let home = PathBuf::from(env::var_os("HOME").expect("a home folder"));
+        assert!(
+            holds(&home.join(kept), &id),
+            "nothing in {kept} is named {id}"
+        );
+    }
 
     // Another program goes on with the conversation.
     let resumed = Conversation {
@@ -180,6 +192,16 @@ fn ends(events: &[Event]) -> Vec<End> {
 }
 
 /// The id the conversation was given.
+/// Whether a folder holds something whose name has this id in it, at any
+/// depth.
+fn holds(folder: &Path, id: &str) -> bool {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.into_iter().any(|entry| {
+        let named = entry.file_name().to_string_lossy().contains(id);
+        named || (entry.path().is_dir() && holds(&entry.path(), id))
+    })
+}
+
 fn conversation(events: &[Event]) -> Option<String> {
     events.iter().find_map(|event| match event {
         Event::Conversation(id) => Some(id.clone()),

@@ -16,6 +16,7 @@ use crate::{Conversation, Counts, Event, Mode, Needs, Usage, Wire};
 pub(crate) const NEEDS: Needs = Needs {
     destinations: &[("chatgpt.com", 443)],
     login: ".codex/auth.json",
+    conversations: ".codex/sessions",
     // Codex has no variable for this.
     no_update: &[],
 };

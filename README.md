@@ -15,7 +15,7 @@ A session:
 - Tell the caller of a one-shot run when to close the program's input: at once for a program that starts when its input ends, and when the turn has ended for one that is spoken to as in a chat.
 - Deny by itself, in a one-shot run over a chat interface, what the agent asks for: nobody is there to answer.
 - Refuse at once a request of the program that is not for a permission, so that the program never waits for an answer that will not come.
-- Say what the program of a CLI needs around it, whoever starts it: the destinations it must reach, the file that holds its login, and the environment that keeps it from updating itself.
+- Say what the program of a CLI needs around it, whoever starts it: the destinations it must reach, the file that holds its login, the folder that holds its conversations, and the environment that keeps it from updating itself.
 
 A run:
 
@@ -98,7 +98,7 @@ The command ends with the status of the program, with 128 plus the number of the
 - Limit how long a run takes.
 - Run the screen of a CLI in a terminal.
 - Know what an agent needs around it when it is known by its protocol alone: the destinations it must reach, where its login is, and what keeps it from updating itself.
-- Keep the history of a conversation.
+- Keep the history of a conversation, or list, move or remove the conversations that a CLI keeps. It says which folder holds them, and they are the CLI's: how it lays them out there is not part of what it documents.
 - Make the CLIs count tokens the same way. Claude Code and Antigravity count each turn, and Codex counts the whole conversation so far: each count says which of the two it is. Only Claude Code gives a cost.
 
 ## What it must not know
@@ -111,6 +111,7 @@ Sandboxes, or anything else of Lane. It is given a choice of CLI and bytes, and 
 - The chat interfaces are less settled. Claude Code asks for permissions and takes interrupts with the messages that Anthropic's own SDK uses, and Codex calls its app server experimental.
 - Antigravity speaks version 1 of the Agent Client Protocol, which is a published protocol. The instructions for the agent go in a field of Antigravity's own.
 - Any other agent of that protocol is spoken to with what the protocol names, and nothing else. A model and an effort are the options of a session that the protocol names `model` and `thought_level`: an agent that has none refuses them, and the caller is told. The protocol has no place for instructions, so they are the start of the first message of a new conversation. And no setting for what an agent may do without asking, so the session allows it as the agent asks for it, as far as the agent asks.
+- Each of the three keeps its conversations as files, in the folder that the library names, and resumes one by its id from any working folder: with the versions checked on 26 November 2026, each resumed a conversation from another folder than the one it took place in.
 - So the crate comes with a check against the real programs, to run before the binary of a CLI is swapped for another version:
 
   ```text
@@ -385,6 +386,9 @@ fn main() {
     assert_eq!(needs.destinations, [("api.anthropic.com", 443)]);
     // Where the login is, from the home folder of the user.
     assert_eq!(needs.login, ".claude/.credentials.json");
+    // Where the conversations are kept, from that folder too: what a host
+    // has to have for one of them to be resumed there.
+    assert_eq!(needs.conversations, ".claude/projects");
     // What the program's environment holds, for the program to stay the
     // version that was started.
     assert_eq!(needs.no_update, [("DISABLE_AUTOUPDATER", "1")]);
