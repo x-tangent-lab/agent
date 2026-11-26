@@ -532,3 +532,118 @@ fn the_level_between_asking_and_everything_is_the_one_of_each_cli() {
         json!({"sessionId": "s", "configId": "mode", "value": "accept-edits"})
     );
 }
+
+/// Opens the session of an agent that is known by the protocol alone, and
+/// has the program take each of its settings. Returns the settings, as the
+/// option and its value, and what the session wrote once it was ready.
+fn open_acp(session: &mut Session) -> (Vec<(Value, Value)>, Vec<Value>) {
+    let opening = messages(&session.opening());
+    assert_eq!(opening[1]["method"], "session/new");
+    assert_eq!(opening[1]["params"], json!({"mcpServers": []}));
+    let opened = json!({"jsonrpc": "2.0", "id": opening[1]["id"], "result": {"sessionId": "s"}});
+    let (_, settings) = read(session, opened);
+    let mut released = Vec::new();
+    for setting in &settings {
+        let taken = json!({"jsonrpc": "2.0", "id": setting["id"], "result": {}});
+        released.extend(read(session, taken).1);
+    }
+    let option = |setting: &Value| {
+        let params = &setting["params"];
+        (params["configId"].clone(), params["value"].clone())
+    };
+    (settings.iter().map(option).collect(), released)
+}
+
+/// An agent that is known by the protocol alone gets what the protocol has
+/// a word for: a model and an effort, as the options that it names. It gets
+/// no argument and nothing of another agent's own. The instructions, which
+/// the protocol has no place for, are the start of the first message of a
+/// new conversation, and of that one only.
+#[test]
+fn an_agent_known_by_its_protocol_gets_what_the_protocol_names() {
+    let conversation = Conversation {
+        instructions: Some("Be brief.".into()),
+        model: Some("small".into()),
+        effort: Some("high".into()),
+        ..Conversation::default()
+    };
+    let mut session = Session::new(Cli::Acp, Mode::Chat, &conversation);
+    assert!(session.arguments().is_empty());
+    assert!(session.message("hello").is_empty());
+    let (settings, released) = open_acp(&mut session);
+    assert_eq!(
+        settings,
+        [
+            (json!("model"), json!("small")),
+            (json!("thought_level"), json!("high"))
+        ]
+    );
+    let said = |message: &Value| message["params"]["prompt"][0]["text"].clone();
+    assert_eq!(said(&released[0]), "Be brief.\n\nhello");
+    assert_eq!(said(&messages(&session.message("again"))[0]), "again");
+
+    // A conversation that is resumed has had its instructions.
+    let resumed = Conversation {
+        resume: Some("s".into()),
+        ..conversation
+    };
+    let mut session = Session::new(Cli::Acp, Mode::Chat, &resumed);
+    let opening = messages(&session.opening());
+    let opened = json!({"jsonrpc": "2.0", "id": opening[1]["id"], "result": {}});
+    let (_, settings) = read(&mut session, opened);
+    for setting in &settings {
+        read(
+            &mut session,
+            json!({"jsonrpc": "2.0", "id": setting["id"], "result": {}}),
+        );
+    }
+    assert_eq!(said(&messages(&session.message("hello"))[0]), "hello");
+}
+
+/// Such an agent has no setting that the library knows for what it may do
+/// without asking, so the session does it: it allows by itself what the
+/// level of the conversation covers, by the kind of what the agent wants to
+/// do, and asks the caller for the rest.
+#[test]
+fn what_an_agent_known_by_its_protocol_may_do_is_allowed_as_it_asks() {
+    let ask = |id: u64, kind: &str| {
+        let options = json!([
+            {"optionId": "always", "kind": "allow_always"},
+            {"optionId": "once", "kind": "allow_once"},
+            {"optionId": "no", "kind": "reject_once"},
+        ]);
+        let call = json!({"toolCallId": "call", "kind": kind, "title": "something"});
+        let params = json!({"sessionId": "s", "toolCall": call, "options": options});
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": params})
+    };
+    let in_the_folder = ["read", "search", "edit", "delete", "move"];
+    let beyond = ["execute", "fetch", "think", "other", ""];
+    for (level, allowed) in [
+        (Permissions::Ask, &[][..]),
+        (Permissions::Edits, &in_the_folder[..]),
+        (
+            Permissions::Everything,
+            &[in_the_folder, beyond].concat()[..],
+        ),
+    ] {
+        let conversation = Conversation {
+            permissions: level,
+            ..Conversation::default()
+        };
+        let mut session = Session::new(Cli::Acp, Mode::Chat, &conversation);
+        // No setting stands for the level.
+        assert_eq!(open_acp(&mut session).0, []);
+        for (id, kind) in in_the_folder.iter().chain(&beyond).enumerate() {
+            let (events, replies) = read(&mut session, ask(id as u64, kind));
+            if allowed.contains(kind) {
+                // For this once, and the caller is not asked.
+                let once = json!({"outcome": "selected", "optionId": "once"});
+                assert_eq!(replies[0]["result"]["outcome"], once, "{level:?} {kind}");
+                assert_eq!(events, [], "{level:?} {kind}");
+            } else {
+                assert_eq!(asks(&events), [id.to_string()], "{level:?} {kind}");
+                assert_eq!(replies, [json!(null); 0], "{level:?} {kind}");
+            }
+        }
+    }
+}

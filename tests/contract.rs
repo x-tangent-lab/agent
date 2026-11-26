@@ -58,6 +58,15 @@ fn antigravity() {
     check(Cli::Antigravity, "gemini-3.8-flash", Duration::from_secs(2));
 }
 
+/// An agent that the library knows by its protocol alone. Antigravity's
+/// program stands for one here: it is started on the protocol by an
+/// argument of the caller, and spoken to with nothing of its own.
+#[test]
+#[ignore = "needs Antigravity installed and logged in, and uses tokens"]
+fn acp() {
+    check(Cli::Acp, "gemini-3.8-flash", Duration::from_secs(2));
+}
+
 /// Runs a CLI in both modes, new and resumed, in a folder of its own.
 fn check(cli: Cli, model: &str, interrupt_after: Duration) {
     let name = format!("{cli:?}").to_lowercase();
@@ -213,11 +222,18 @@ impl Program {
         let (variable, usual) = match cli {
             Cli::ClaudeCode => ("AGENT_CLAUDE", "claude"),
             Cli::Codex => ("AGENT_CODEX", "codex"),
-            Cli::Antigravity => ("AGENT_ANTIGRAVITY", "agy"),
+            Cli::Antigravity | Cli::Acp => ("AGENT_ANTIGRAVITY", "agy"),
+        };
+        // What makes the program speak the protocol, when the library does
+        // not say it.
+        let more: &[&str] = match cli {
+            Cli::Acp => &["acp"],
+            _ => &[],
         };
         let binary = env::var(variable).unwrap_or_else(|_| usual.to_owned());
         let mut child = Command::new(binary)
             .args(session.arguments())
+            .args(more)
             .current_dir(folder)
             // A program that updates itself in the middle of a check would
             // not be the one that is checked.

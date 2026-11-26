@@ -1,6 +1,6 @@
 # agent
 
-Speak to the CLI of a coding agent through one interface, whichever CLI it is: Claude Code, Codex or Antigravity.
+Speak to the CLI of a coding agent through one interface, whichever CLI it is: Claude Code, Codex, Antigravity, or any other that speaks the Agent Client Protocol.
 
 ## Scope
 
@@ -34,6 +34,7 @@ It speaks to each CLI in two modes, through the interface that the CLI has for i
 | Claude Code | `claude --print`, which writes JSON lines | the same, which reads JSON lines too |
 | Codex | `codex exec --json` | `codex app-server` |
 | Antigravity | `agy acp`, as a chat of one message | `agy acp`, the Agent Client Protocol |
+| Any other agent of that protocol | Its program with the arguments of the caller, as a chat of one message | The same |
 
 Antigravity has a form for one prompt, `agy --print`, which the crate does not use: it takes no instructions for the agent.
 
@@ -44,6 +45,7 @@ What the agent may do without asking has three levels. The one in the middle is 
 | Claude Code | Its default mode: it asks before it changes a file or runs a command. | Its mode that accepts edits: it changes the files of its folder, and asks before a command. | Every guard off. |
 | Codex | It asks before a command it does not know as safe. In a one-shot run, what it runs may write nothing. | It asks when it wants to go beyond its folder. What it runs may write in the folder, and nowhere else. | Every guard off. |
 | Antigravity | Its default mode: it asks before edits and commands. | Its mode that accepts edits. | Every guard off. |
+| Any other agent of the protocol | It asks as it is set to, and the caller answers each request. | The session allows by itself what stays in the folder and runs nothing: to read, to search, and to change, move or delete a file. | The session allows by itself all that the agent asks for. |
 
 An answer that allows from now on is what each CLI offers for the request it answers, and a plain allow where the CLI offers nothing of the kind:
 
@@ -55,7 +57,7 @@ An answer that allows from now on is what each CLI offers for the request it ans
 
 `agent run <file>` does a run from a TOML file. The file holds the description that the library is given, under the same names:
 
-- `cli` is `claude-code`, `codex` or `antigravity`.
+- `cli` is `claude-code`, `codex` or `antigravity`. Or it is `acp`, for a program that the library knows by the Agent Client Protocol alone: `arguments` then hold what makes the program speak it.
 - `program` is the program of that CLI: a path, or a name that is looked for where the system looks for programs.
 - `arguments` are arguments of the CLI's own, for what the library has no word for. They follow the ones that the library gives.
 - `[env]` holds variables to add to the environment of the command, which the program gets, or to give another value there.
@@ -95,6 +97,7 @@ The command ends with the status of the program, with 128 plus the number of the
 - End a process that has left the process group of the program, which a process does by starting a group or a session of its own.
 - Limit how long a run takes.
 - Run the screen of a CLI in a terminal.
+- Know what an agent needs around it when it is known by its protocol alone: the destinations it must reach, where its login is, and what keeps it from updating itself.
 - Keep the history of a conversation.
 - Make the CLIs count tokens the same way. Claude Code and Antigravity count each turn, and Codex counts the whole conversation so far: each count says which of the two it is. Only Claude Code gives a cost.
 
@@ -107,13 +110,14 @@ Sandboxes, or anything else of Lane. It is given a choice of CLI and bytes, and 
 - The one-shot interfaces of Claude Code and Codex are the ones both document for scripts.
 - The chat interfaces are less settled. Claude Code asks for permissions and takes interrupts with the messages that Anthropic's own SDK uses, and Codex calls its app server experimental.
 - Antigravity speaks version 1 of the Agent Client Protocol, which is a published protocol. The instructions for the agent go in a field of Antigravity's own.
+- Any other agent of that protocol is spoken to with what the protocol names, and nothing else. A model and an effort are the options of a session that the protocol names `model` and `thought_level`: an agent that has none refuses them, and the caller is told. The protocol has no place for instructions, so they are the start of the first message of a new conversation. And no setting for what an agent may do without asking, so the session allows it as the agent asks for it, as far as the agent asks.
 - So the crate comes with a check against the real programs, to run before the binary of a CLI is swapped for another version:
 
   ```text
   cargo test --package agent --test contract -- --ignored
   ```
 
-  It needs each CLI installed and logged in, and it uses tokens. `AGENT_CLAUDE`, `AGENT_CODEX` and `AGENT_ANTIGRAVITY` name the binaries to check, in place of the ones on the `PATH`, and a test runs one CLI alone when it is named: `claude_code`, `codex` or `antigravity`. `AGENT_RECORD` names a folder to keep each exchange in. The other tests replay such exchanges, cut down, at no cost.
+  It needs each CLI installed and logged in, and it uses tokens. `AGENT_CLAUDE`, `AGENT_CODEX` and `AGENT_ANTIGRAVITY` name the binaries to check, in place of the ones on the `PATH`, and a test runs one CLI alone when it is named: `claude_code`, `codex` or `antigravity`. The test `acp` speaks to Antigravity's program as to an agent that is known by the protocol alone. `AGENT_RECORD` names a folder to keep each exchange in. The other tests replay such exchanges, cut down, at no cost.
 
 ## Requirements
 

@@ -10,7 +10,7 @@ use std::mem::take;
 use serde_json::{Value, json};
 
 use crate::json::text;
-use crate::{Chat, Conversation, Counts, Decision, End, Event, Usage, Wire};
+use crate::{Chat, Conversation, Counts, Decision, End, Event, Needs, Permissions, Usage, Wire};
 
 /// What the protocol leaves to each agent.
 pub(crate) struct Agent {
@@ -20,6 +20,51 @@ pub(crate) struct Agent {
     /// The settings to give the session once it is open: the id of each
     /// option, and its value.
     pub settings: Vec<(&'static str, String)>,
+    /// Instructions that the first message of a new conversation starts
+    /// with, for an agent that has no place of its own for them.
+    pub preface: Option<String>,
+    /// What the session allows by itself among what the agent asks for,
+    /// for an agent that has no setting of its own for that:
+    /// [`Permissions::Ask`] allows nothing by itself.
+    pub allows: Permissions,
+}
+
+/// What the library knows that a program needs, of which it knows nothing
+/// but its protocol.
+pub(crate) const NEEDS: Needs = Needs {
+    destinations: &[],
+    login: "",
+    no_update: &[],
+};
+
+/// How to speak with a program that the library knows by this protocol
+/// alone. The library gives it no argument: the caller's make it speak the
+/// protocol.
+///
+/// What the protocol has a word for is used: a model and an effort are the
+/// options of a session that it names `model` and `thought_level`, which
+/// an agent that has none refuses. For the rest, the session does by itself
+/// what an agent of its own would be set to do: the instructions are the
+/// start of the first message, and what the agent may do without asking is
+/// allowed as it asks for it.
+pub(crate) fn session(conversation: &Conversation) -> (Vec<String>, Wire) {
+    let mut settings = Vec::new();
+    if let Some(model) = &conversation.model {
+        settings.push(("model", model.clone()));
+    }
+    if let Some(effort) = &conversation.effort {
+        settings.push(("thought_level", effort.clone()));
+    }
+    let agent = Agent {
+        meta: None,
+        settings,
+        // A conversation that is resumed has had them.
+        preface: (conversation.resume.is_none())
+            .then(|| conversation.instructions.clone())
+            .flatten(),
+        allows: conversation.permissions,
+    };
+    (Vec::new(), chat(conversation, agent))
 }
 
 /// How to speak with the program of an agent, for a conversation. A
@@ -28,6 +73,8 @@ pub(crate) fn chat(conversation: &Conversation, agent: Agent) -> Wire {
     let chat = Sessions {
         open: open(conversation, agent.meta),
         settings: agent.settings,
+        preface: agent.preface,
+        allows: agent.allows,
         resumed: conversation.resume.clone(),
         session: None,
         unsettled: 0,
@@ -87,6 +134,10 @@ struct Sessions {
     /// The settings to give the session once it is open: the id of each
     /// option, and its value.
     settings: Vec<(&'static str, String)>,
+    /// What the first message is to start with, until it is sent.
+    preface: Option<String>,
+    /// What the session allows by itself among what the agent asks for.
+    allows: Permissions,
     /// The id of the conversation that is resumed.
     resumed: Option<String>,
     /// The session, once it is open.
@@ -128,6 +179,10 @@ impl Sessions {
     /// The request for a turn with this message.
     fn prompt(&mut self, session: &str, text: &str) -> Value {
         self.running += 1;
+        let text = match self.preface.take() {
+            Some(preface) => format!("{preface}\n\n{text}"),
+            None => text.to_owned(),
+        };
         let prompt = json!([{"type": "text", "text": text}]);
         let params = json!({"sessionId": session, "prompt": prompt});
         self.ask(Sent::Prompt, "session/prompt", params)
@@ -270,6 +325,19 @@ impl Sessions {
         let (id, params) = (&message["id"], &message["params"]);
         if text(message, "method") == "session/request_permission" {
             self.flush(events);
+            // What the session allows by itself is answered at once, and
+            // the caller is not asked: by the kind of what the agent wants
+            // to do, which the protocol names.
+            let kind = text(&params["toolCall"], "kind");
+            let by_itself = match self.allows {
+                Permissions::Ask => false,
+                Permissions::Edits => IN_THE_FOLDER.contains(&kind),
+                Permissions::Everything => true,
+            };
+            if by_itself {
+                replies.push(chosen(id, &params["options"], Decision::Allow));
+                return;
+            }
             let asked = (id.clone(), params["options"].clone());
             self.asked.insert(id.to_string(), asked);
             events.push(Event::Permission {
@@ -301,24 +369,10 @@ impl Chat for Sessions {
     }
 
     fn answer(&mut self, request: &str, decision: Decision) -> Vec<Value> {
-        let Some((id, options)) = self.asked.remove(request) else {
-            return Vec::new();
-        };
-        // The option that holds for this once, and never one that would
-        // hold for ever when the caller did not say so. When it did, the
-        // one that holds from now on if there is one.
-        let wanted: &[&str] = match decision {
-            Decision::Allow => &["allow_once"],
-            Decision::AllowAlways => &["allow_always", "allow_once"],
-            Decision::Deny => &["reject_once"],
-        };
-        let options = || options.as_array().into_iter().flatten();
-        let of_kind = |kind: &&str| options().find(|option| text(option, "kind") == *kind);
-        let outcome = match wanted.iter().find_map(of_kind) {
-            Some(option) => json!({"outcome": "selected", "optionId": option["optionId"]}),
-            None => json!({"outcome": "cancelled"}),
-        };
-        vec![json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": outcome}})]
+        match self.asked.remove(request) {
+            Some((id, options)) => vec![chosen(&id, &options, decision)],
+            None => Vec::new(),
+        }
     }
 
     fn busy(&self) -> bool {
@@ -348,6 +402,31 @@ impl Chat for Sessions {
             (None, None) => events.push(Event::Other(message.clone())),
         }
     }
+}
+
+/// The kinds of thing an agent does that stay in its folder and run
+/// nothing, as the protocol names them: what the level between asking and
+/// everything allows.
+const IN_THE_FOLDER: [&str; 5] = ["read", "search", "edit", "delete", "move"];
+
+/// The answer to a request for a permission: the option, among the ones
+/// that the program offers, that a decision stands for.
+fn chosen(id: &Value, options: &Value, decision: Decision) -> Value {
+    // The option that holds for this once, and never one that would hold
+    // for ever when the caller did not say so. When it did, the one that
+    // holds from now on if there is one.
+    let wanted: &[&str] = match decision {
+        Decision::Allow => &["allow_once"],
+        Decision::AllowAlways => &["allow_always", "allow_once"],
+        Decision::Deny => &["reject_once"],
+    };
+    let options = || options.as_array().into_iter().flatten();
+    let of_kind = |kind: &&str| options().find(|option| text(option, "kind") == *kind);
+    let outcome = match wanted.iter().find_map(of_kind) {
+        Some(option) => json!({"outcome": "selected", "optionId": option["optionId"]}),
+        None => json!({"outcome": "cancelled"}),
+    };
+    json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": outcome}})
 }
 
 /// The name of the tool that a tool call uses: the one Antigravity gives,

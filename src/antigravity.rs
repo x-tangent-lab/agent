@@ -43,5 +43,12 @@ pub(crate) fn session(conversation: &Conversation) -> (Vec<String>, Wire) {
     let instructions = conversation.instructions.as_ref();
     let meta = instructions
         .map(|instructions| json!({"antigravity": {"systemPrompt": {"append": instructions}}}));
-    (arguments, acp::chat(conversation, Agent { meta, settings }))
+    let agent = Agent {
+        meta,
+        settings,
+        // Its instructions and what it may do are set above, as its own.
+        preface: None,
+        allows: Permissions::Ask,
+    };
+    (arguments, acp::chat(conversation, agent))
 }

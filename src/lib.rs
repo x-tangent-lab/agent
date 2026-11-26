@@ -22,6 +22,10 @@ pub enum Cli {
     Codex,
     /// Google's `agy`.
     Antigravity,
+    /// Any program that speaks the Agent Client Protocol, in its version 1,
+    /// and that the library knows nothing else of. The caller gives the
+    /// arguments that make the program speak it.
+    Acp,
 }
 
 impl Cli {
@@ -31,12 +35,14 @@ impl Cli {
             Cli::ClaudeCode => claude::NEEDS,
             Cli::Codex => codex::NEEDS,
             Cli::Antigravity => antigravity::NEEDS,
+            Cli::Acp => acp::NEEDS,
         }
     }
 }
 
 /// What the program of a CLI needs around it to work, whoever starts it and
-/// wherever it runs.
+/// wherever it runs. It is all empty for a program that the library knows
+/// by its protocol alone, as with [`Cli::Acp`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Needs {
     /// The destinations it must reach when its login is the one of a
@@ -274,6 +280,7 @@ impl Session {
             Cli::ClaudeCode => claude::session(mode, conversation),
             Cli::Codex => codex::session(mode, conversation),
             Cli::Antigravity => antigravity::session(conversation),
+            Cli::Acp => acp::session(conversation),
         };
         Session {
             arguments,
