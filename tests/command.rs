@@ -162,3 +162,33 @@ fn a_command_that_is_killed_leaves_nothing_behind() {
     command.wait().unwrap();
     assert!(!ticks::go_on(&ticks));
 }
+
+/// What the library has no word for passes through: arguments of the CLI's
+/// own follow the ones of the library, and the program gets the variables
+/// and the folder that the file names.
+#[test]
+fn arguments_variables_and_a_folder_of_the_file_reach_the_program() {
+    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/stand-in/claude");
+    let folder = fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let text = format!(
+        "cli = \"claude-code\"\nprogram = \"{}\"\narguments = [\"--say=extra\"]\n\
+         cwd = \"{}\"\nprompt = \"where?\"\n\n[env]\nSTAND_IN = \"set\"\n",
+        program.display(),
+        folder.display()
+    );
+    let command = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("run")
+        .arg(written("around", &text))
+        .stdin(Stdio::null())
+        .env("STAND_IN", "of the caller")
+        .output()
+        .unwrap();
+    let printed = String::from_utf8(command.stdout).unwrap();
+    let texts: Vec<&str> = printed
+        .lines()
+        .filter(|line| line.contains("text"))
+        .collect();
+    let said = format!(r#"{{"text":"{} set"}}"#, folder.display());
+    assert_eq!(texts, [r#"{"text":"extra"}"#, said.as_str()]);
+    assert_eq!(command.status.code(), Some(0));
+}

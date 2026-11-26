@@ -11,14 +11,14 @@ use test_support::ticks;
 /// A run of the stand-in, which does what these instructions name: a chat
 /// when it has no prompt.
 fn run(prompt: Option<&str>, instructions: &str) -> Run {
+    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/stand-in/claude");
     Run {
-        cli: Cli::ClaudeCode,
-        program: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/stand-in/claude"),
         prompt: prompt.map(Into::into),
         conversation: Conversation {
             instructions: Some(instructions.into()),
             ..Conversation::default()
         },
+        ..Run::new(Cli::ClaudeCode, program)
     }
 }
 

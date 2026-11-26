@@ -19,7 +19,8 @@ A session:
 
 A run:
 
-- Start the program of a CLI that a description names, with the arguments of its conversation and the environment that keeps it from updating itself. The folder and the rest of the environment are those of the caller.
+- Start the program of a CLI that a description names, with the arguments of its conversation and the environment that keeps it from updating itself. The folder and the rest of the environment are those of the caller, unless the description names others.
+- Pass on what the library has no word for: arguments of the CLI's own, which follow the ones of the library.
 - Give the program one prompt, or all that the caller of a chat asks for, in the order it was asked: a message, the answer to a request for a permission, an interrupt.
 - Give the caller the events of the program in the order they came, then how the program ended.
 - Wait on neither side: a program that writes before it reads, or that never reads, holds nothing up.
@@ -42,6 +43,9 @@ Antigravity has a form for one prompt, `agy --print`, which the crate does not u
 
 - `cli` is `claude-code`, `codex` or `antigravity`.
 - `program` is the program of that CLI: a path, or a name that is looked for where the system looks for programs.
+- `arguments` are arguments of the CLI's own, for what the library has no word for. They follow the ones that the library gives.
+- `[env]` holds variables to add to the environment of the command, which the program gets, or to give another value there.
+- `cwd` is the folder the program starts in, which is where the conversation takes place. Without it, that is the folder of the command.
 - `prompt` is the one prompt of a one-shot run. Without it, the run is a chat.
 - `[conversation]` holds `resume`, `instructions`, `model`, `effort` and `permissions`, which is `ask` or `everything`. All can be left out, and the agent then asks.
 
@@ -133,13 +137,12 @@ use agent::{Cli, Conversation, Event, Run};
 
 fn main() -> std::io::Result<()> {
     let run = Run {
-        cli: Cli::ClaudeCode,
-        program: "claude".into(),
         prompt: Some("Which planet is the largest?".into()),
         conversation: Conversation {
             instructions: Some("Answer in one word.".into()),
             ..Conversation::default()
         },
+        ..Run::new(Cli::ClaudeCode, "claude")
     };
     let (_speaker, mut running) = run.start()?;
     for event in &mut running {
@@ -184,13 +187,11 @@ use agent::{Cli, Conversation, Event, Request, Run};
 
 fn main() -> std::io::Result<()> {
     let run = Run {
-        cli: Cli::ClaudeCode,
-        program: "claude".into(),
-        prompt: None,
         conversation: Conversation {
             instructions: Some("Answer in one word.".into()),
             ..Conversation::default()
         },
+        ..Run::new(Cli::ClaudeCode, "claude")
     };
     let (speaker, mut running) = run.start()?;
     speaker.ask(Request::Message("Which planet is the largest?".into()));
@@ -226,13 +227,7 @@ An agent that asks, in a chat, prints a request and waits. The line that answers
 use agent::{Cli, Conversation, Decision, Event, Request, Run};
 
 fn main() -> std::io::Result<()> {
-    let run = Run {
-        cli: Cli::ClaudeCode,
-        program: "claude".into(),
-        prompt: None,
-        conversation: Conversation::default(),
-    };
-    let (speaker, mut running) = run.start()?;
+    let (speaker, mut running) = Run::new(Cli::ClaudeCode, "claude").start()?;
     speaker.ask(Request::Message("Remove the build folder.".into()));
     let mut speaker = Some(speaker);
     for event in &mut running {

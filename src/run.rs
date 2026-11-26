@@ -5,6 +5,7 @@
 //! program that writes before it reads, or that never reads, holds nothing
 //! up.
 
+use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, PipeReader, PipeWriter, Read, Write, pipe};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::CommandExt;
@@ -20,8 +21,7 @@ use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open};
 
 use crate::{Cli, Conversation, Decision, Event, Mode, Session};
 
-/// A run of the program of a CLI, in the folder and with the environment of
-/// whoever starts it.
+/// A run of the program of a CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
@@ -30,6 +30,18 @@ pub struct Run {
     /// The program of the CLI: a path, or a name that is looked for where
     /// the system looks for programs.
     pub program: PathBuf,
+    /// Arguments of the CLI's own, for what the library has no word for.
+    /// They follow the ones that the library gives.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub arguments: Vec<String>,
+    /// Variables to add to the environment of the caller, which the
+    /// program gets, or to give another value there.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub env: BTreeMap<String, String>,
+    /// The folder the program starts in, which is where the conversation
+    /// takes place. `None` is the folder of the caller.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub cwd: Option<PathBuf>,
     /// The one prompt of a one-shot run. `None` runs a chat: the program
     /// then takes what the caller asks for through a [`Speaker`].
     #[cfg_attr(feature = "serde", serde(default))]
@@ -100,6 +112,21 @@ pub struct Running {
 }
 
 impl Run {
+    /// A chat with this program of a CLI, in the folder and with the
+    /// environment of the caller, and with what the CLI chooses for the
+    /// rest.
+    pub fn new(cli: Cli, program: impl Into<PathBuf>) -> Run {
+        Run {
+            cli,
+            program: program.into(),
+            arguments: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: None,
+            prompt: None,
+            conversation: Conversation::default(),
+        }
+    }
+
     /// Starts the program, with the arguments of its conversation and the
     /// environment that keeps it from updating itself. Its standard error
     /// is the caller's own.
@@ -133,9 +160,14 @@ impl Run {
         let mut program = Command::new(&self.program);
         program
             .args(session.arguments())
+            .args(&self.arguments)
             .envs(self.cli.needs().no_update.iter().copied())
+            .envs(&self.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
+        if let Some(cwd) = &self.cwd {
+            program.current_dir(cwd);
+        }
         let mut group = Group::start(&mut program)?;
         let (ended, input, output) = match watch(&mut group.program) {
             Ok(watched) => watched,

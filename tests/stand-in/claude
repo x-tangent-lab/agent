@@ -15,6 +15,10 @@ choose what it does before it reads anything:
 - `exit <code>` ends with this code.
 - `killed` is ended by a signal.
 
+An argument `--say=<text>` makes it say that text first, and the prompt
+`where?` makes it say its folder and the variable `STAND_IN` of its
+environment.
+
 In a chat, the message `ask` makes it ask for a permission and say the
 answer, the message `probe` makes it ask for something that nobody grants and
 say the answer, and the message `wait` makes it wait for an interrupt.
@@ -51,6 +55,8 @@ def finish(failed=False):
 
 def answer(text):
     """What it says to a prompt or a message that asks for nothing else."""
+    if text == "where?":
+        return f"{os.getcwd()} {os.environ.get('STAND_IN')}"
     return ANSWERS.get(text, f"heard {text.split(' ')[0]} of {len(text)}")
 
 
@@ -88,6 +94,9 @@ instructions = [argument for argument in sys.argv if argument.startswith(option)
 behaviour, _, about = "".join(instructions)[len(option) :].partition(" ")
 
 write({"type": "system", "subtype": "init", "session_id": "0b0d"})
+for argument in sys.argv:
+    if argument.startswith("--say="):
+        say(argument.partition("=")[2])
 if behaviour == "deaf":
     fcntl.fcntl(sys.stdout, fcntl.F_SETPIPE_SZ, 1 << 20)
 if behaviour in ("flood", "deaf"):
