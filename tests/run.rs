@@ -4,10 +4,9 @@
 
 use std::fs;
 use std::path::Path;
-use std::thread;
-use std::time::{Duration, Instant};
 
 use agent::{Cli, Conversation, Decision, End, Event, Request, Run};
+use test_support::ticks;
 
 /// A run of the stand-in, which does what these instructions name: a chat
 /// when it has no prompt.
@@ -127,23 +126,26 @@ fn what_a_chat_is_asked_reaches_the_program_in_order_until_the_caller_lets_go() 
     assert_eq!(running.ended().unwrap().code(), Some(0));
 }
 
-/// Letting go of a run kills its program, wherever the program is.
+/// A run leaves nothing behind, however it ends: its program ends by itself
+/// and leaves a process running, or the caller lets go of a program that
+/// runs with a process it started.
 #[test]
-fn letting_go_of_a_run_kills_its_program() {
+fn a_run_leaves_nothing_behind() {
     let ticks = Path::new(env!("CARGO_TARGET_TMPDIR")).join("run-ticks");
     let _ = fs::remove_file(&ticks);
-    let size = || fs::metadata(&ticks).map_or(0, |ticks| ticks.len());
-    let instructions = format!("tick {}", ticks.display());
-    let (_speaker, mut running) = run(Some("go"), &instructions).start().unwrap();
-    assert_eq!(running.next(), Some(Event::Conversation("0b0d".into())));
+    let leaves = format!("leave {}", ticks.display());
+    let (_speaker, mut running) = run(Some("go"), &leaves).start().unwrap();
+    let events: Vec<Event> = running.by_ref().collect();
+    assert_eq!(ended(&events, &End::Done), 1);
+    // Once the events are over, so is everything of the run.
+    assert!(!ticks::go_on(&ticks));
+    assert_eq!(running.ended().unwrap().code(), Some(0));
 
-    let asked = Instant::now();
-    while size() == 0 {
-        assert!(asked.elapsed() < Duration::from_secs(5), "no tick");
-        thread::sleep(Duration::from_millis(10));
-    }
+    fs::remove_file(&ticks).unwrap();
+    let goes_on = format!("tick {}", ticks.display());
+    let (_speaker, mut running) = run(Some("go"), &goes_on).start().unwrap();
+    assert_eq!(running.next(), Some(Event::Conversation("0b0d".into())));
+    assert!(ticks::go_on(&ticks));
     drop(running);
-    let left = size();
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(size(), left);
+    assert!(!ticks::go_on(&ticks));
 }

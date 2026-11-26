@@ -7,6 +7,7 @@
 
 use std::io::{self, ErrorKind, PipeReader, PipeWriter, Read, Write, pipe};
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -15,7 +16,7 @@ use std::thread::{self, JoinHandle};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::Errno;
-use rustix::process::{Pid, PidfdFlags, pidfd_open};
+use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open};
 
 use crate::{Cli, Conversation, Decision, Event, Mode, Session};
 
@@ -80,15 +81,19 @@ impl Speaker {
 /// A run that has started.
 ///
 /// It gives what the program says, in the order it says it, and waits for
-/// the next thing when asked for it. It gives nothing more once the
-/// program has ended. The run goes on whether its events are taken or not.
+/// the next thing when asked for it. It gives nothing more once the run is
+/// over. The run goes on whether its events are taken or not.
 ///
-/// Dropping it kills the program, and returns once that is done. What the
-/// program started itself is not killed.
+/// A run leaves nothing behind. When the program has ended, the processes
+/// it started and left in its process group are killed. Dropping the run
+/// kills the program and those processes, and returns once that is done.
+/// And they are killed when the caller itself is gone, however that
+/// happened. A process that has left the group is not: that is the one
+/// way out.
 #[derive(Debug)]
 pub struct Running {
     events: Receiver<Event>,
-    /// The program is killed when this is closed.
+    /// The run is ended when this is closed.
     stop: Option<PipeWriter>,
     /// The thread that carries the run.
     carrier: Option<JoinHandle<io::Result<ExitStatus>>>,
@@ -117,21 +122,28 @@ impl Run {
         }
         // The thread is there before the program, so that no program is
         // ever left with nothing that carries it.
-        let (give, given) = mpsc::channel::<(Carrier, Child)>();
+        let (give, given) = mpsc::channel::<(Carrier, Group)>();
         let carrier = thread::Builder::new()
             .name("agent run".into())
             .spawn(move || {
                 // Nothing comes when the program could not be started.
-                let (carrier, program) = given.recv().map_err(io::Error::other)?;
-                carrier.run(program)
+                let (carrier, group) = given.recv().map_err(io::Error::other)?;
+                carrier.run(group)
             })?;
-        let mut program = Command::new(&self.program)
+        let mut program = Command::new(&self.program);
+        program
             .args(session.arguments())
             .envs(self.cli.needs().no_update.iter().copied())
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let (ended, input, output) = watch(&mut program).inspect_err(|_| end(&mut program))?;
+            .stdout(Stdio::piped());
+        let mut group = Group::start(&mut program)?;
+        let (ended, input, output) = match watch(&mut group.program) {
+            Ok(watched) => watched,
+            Err(error) => {
+                let _ = group.end();
+                return Err(error);
+            }
+        };
         let carried = Carrier {
             session,
             ended,
@@ -145,7 +157,7 @@ impl Run {
             events,
         };
         // The thread waits for it, and nothing else ends the thread.
-        let _ = give.send((carried, program));
+        let _ = give.send((carried, group));
         let speaker = Speaker { requests, wake };
         let running = Running {
             events: told,
@@ -167,8 +179,9 @@ impl Iterator for Running {
 }
 
 impl Running {
-    /// Waits for the program to end by itself, and says how it ended. The
-    /// events that were not taken are lost.
+    /// Waits for the program to end by itself, and says how it ended.
+    /// Nothing of the run is left then. The events that were not taken are
+    /// lost.
     ///
     /// The program of a chat ends once the caller has let go of the
     /// [`Speaker`].
@@ -203,10 +216,73 @@ fn watch(program: &mut Child) -> io::Result<(OwnedFd, ChildStdin, ChildStdout)> 
     Ok((ended, input, output))
 }
 
-/// Kills a program and waits until it is gone.
-fn end(program: &mut Child) {
-    let _ = program.kill();
-    let _ = program.wait();
+/// A program in a process group of its own, which holds all that the
+/// program starts and that does not leave it, with what ends that group
+/// when the caller itself is gone.
+struct Group {
+    program: Child,
+    /// A shell that waits on a pipe of the caller. A word on the pipe
+    /// tells it that nothing is left to end. The end of the pipe without
+    /// one tells it that the caller is gone, and it kills the group.
+    guard: Child,
+    /// The caller's end of that pipe.
+    alive: PipeWriter,
+}
+
+/// What the guard of a group runs, with the number of the group.
+const GUARD: &str = "read _ && exit; kill -s KILL -- \"-$1\"";
+
+impl Group {
+    /// Starts a program in a group of its own, and the guard of that group.
+    fn start(program: &mut Command) -> io::Result<Group> {
+        let mut program = program.process_group(0).spawn()?;
+        let guarded = pipe().and_then(|(gone, alive)| {
+            // In a group of its own too: a key that interrupts the caller
+            // in a terminal must not take the guard with it.
+            let guard = Command::new("/bin/sh")
+                .args(["-c", GUARD, "sh", &program.id().to_string()])
+                .stdin(gone)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn();
+            let no_guard = |error: io::Error| {
+                let needed = "/bin/sh, which ends the program when its caller is gone";
+                io::Error::new(error.kind(), format!("{needed}: {error}"))
+            };
+            Ok((guard.map_err(no_guard)?, alive))
+        });
+        match guarded {
+            Ok((guard, alive)) => Ok(Group {
+                program,
+                guard,
+                alive,
+            }),
+            Err(error) => {
+                kill_group(&program);
+                let _ = program.wait();
+                Err(error)
+            }
+        }
+    }
+
+    /// Kills what is left of the group, and returns how the program ended.
+    fn end(mut self) -> io::Result<ExitStatus> {
+        kill_group(&self.program);
+        // Nothing is left for the guard to end. It is told so before the
+        // program is waited for: until then, the number of the group names
+        // this group and no other.
+        let _ = self.alive.write_all(b"\n");
+        drop(self.alive);
+        let _ = self.guard.wait();
+        self.program.wait()
+    }
+}
+
+/// Kills every process of the group of a program that has not been waited
+/// for.
+fn kill_group(program: &Child) {
+    let _ = kill_process_group(Pid::from_child(program), Signal::KILL);
 }
 
 /// What carries a run, on a thread of its own.
@@ -242,16 +318,21 @@ struct Ready {
 
 impl Carrier {
     /// Carries the run until the program ends or the caller lets go of it,
-    /// and returns how the program ended.
-    fn run(mut self, mut program: Child) -> io::Result<ExitStatus> {
+    /// ends what is left of it, and returns how the program ended.
+    fn run(mut self, group: Group) -> io::Result<ExitStatus> {
+        self.carry();
+        group.end()
+    }
+
+    /// Carries the run until the program ends or the caller lets go of it.
+    fn carry(&mut self) {
         loop {
             if self.unwritten.is_empty() && (self.over || self.session.done_writing()) {
                 self.input = None;
             }
             let ready = self.wait();
             if ready.stopped {
-                end(&mut program);
-                return program.wait();
+                return;
             }
             if ready.asked {
                 self.hear();
@@ -267,7 +348,7 @@ impl Carrier {
                 // process it left behind may hold the stream open, and is
                 // not waited for.
                 while self.read() {}
-                return program.wait();
+                return;
             }
         }
     }

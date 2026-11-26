@@ -24,7 +24,7 @@ A run:
 - Give the caller the events of the program in the order they came, then how the program ended.
 - Wait on neither side: a program that writes before it reads, or that never reads, holds nothing up.
 - End a chat when the caller lets go of it, once the program has taken all that was asked.
-- Kill the program when the caller lets go of the run.
+- Leave nothing behind. The program runs in a process group of its own, and what it started and left there is killed when the program has ended, when the caller lets go of the run, and when the caller itself is gone, however that happened.
 
 It speaks to each CLI in two modes, through the interface that the CLI has for it:
 
@@ -74,8 +74,7 @@ The command ends with the status of the program, with 128 plus the number of the
 
 ## What it does not do
 
-- End what the program of a CLI started itself, when a run is let go of: the program alone is killed.
-- End the program when the command itself is killed.
+- End a process that has left the process group of the program, which a process does by starting a group or a session of its own.
 - Limit how long a run takes.
 - Run the screen of a CLI in a terminal.
 - Keep the history of a conversation.
@@ -100,7 +99,7 @@ Sandboxes, or anything else of Lane. It is given a choice of CLI and bytes, and 
 
 ## Requirements
 
-Linux 5.3 or later for a run, which watches the program through a file descriptor of its process. To use it, the CLI of the agent, logged in.
+Linux 5.3 or later for a run, which watches the program through a file descriptor of its process, and `/bin/sh`, which ends the program when its caller is gone. To use it, the CLI of the agent, logged in.
 
 ## Examples
 

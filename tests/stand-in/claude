@@ -9,7 +9,9 @@ choose what it does before it reads anything:
 - `flood` writes twenty thousand texts first.
 - `deaf` does the same through a pipe that it made larger, and ends its turn
   without reading: it is gone while much of what it wrote waits to be read.
-- `tick <file>` appends to a file for as long as it lives.
+- `tick <file>` starts a process that appends to a file for as long as it
+  lives, and goes on for ever itself.
+- `leave <file>` starts such a process, and leaves it running when it ends.
 - `exit <code>` ends with this code.
 - `killed` is ended by a signal.
 
@@ -22,6 +24,7 @@ import fcntl
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 
@@ -94,11 +97,14 @@ if behaviour == "deaf":
     say("not reading")
     finish()
     sys.exit()
+if behaviour in ("tick", "leave"):
+    loop = 'while :; do echo tick >> "$1"; sleep 0.05; done'
+    subprocess.Popen(["/bin/sh", "-c", loop, "sh", about])
+    while not os.path.exists(about):
+        time.sleep(0.01)
 if behaviour == "tick":
     while True:
-        with open(about, "a") as ticks:
-            ticks.write("tick\n")
-        time.sleep(0.05)
+        time.sleep(1)
 elif behaviour == "exit":
     sys.exit(int(about))
 elif behaviour == "killed":

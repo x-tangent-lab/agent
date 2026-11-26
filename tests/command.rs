@@ -7,6 +7,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use test_support::ticks;
+
 /// The file of a run of the stand-in, which does what these instructions
 /// name: a chat when it has no prompt.
 fn file(name: &str, prompt: Option<&str>, instructions: &str) -> PathBuf {
@@ -139,4 +141,24 @@ fn it_ends_as_its_program_ended_and_with_125_when_it_cannot_run_it() {
         );
         assert!(errors.contains(said), "{errors}");
     }
+}
+
+/// A command that is killed leaves nothing behind: its program is ended,
+/// and what the program started with it.
+#[test]
+fn a_command_that_is_killed_leaves_nothing_behind() {
+    let ticks = Path::new(env!("CARGO_TARGET_TMPDIR")).join("command-ticks");
+    let _ = fs::remove_file(&ticks);
+    let goes_on = format!("tick {}", ticks.display());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("run")
+        .arg(file("killed", Some("go"), &goes_on))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(ticks::go_on(&ticks));
+    command.kill().unwrap();
+    command.wait().unwrap();
+    assert!(!ticks::go_on(&ticks));
 }
