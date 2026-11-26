@@ -414,3 +414,121 @@ fn a_one_shot_run_of_a_prompt_ends_its_input_with_the_prompt() {
         assert!(session.done_writing());
     }
 }
+
+/// Allowing a request from now on takes what each CLI offers for that, and
+/// is a plain allow where it offers nothing of the kind.
+#[test]
+fn allowing_from_now_on_takes_what_each_cli_offers_for_it() {
+    // Claude Code suggests rules, and where to keep each. They are taken
+    // for this run, and none for a file of settings.
+    let mut session = chat(Cli::ClaudeCode);
+    let ask = |id: &str, suggestions: Value| {
+        let request = json!({
+            "subtype": "can_use_tool",
+            "tool_name": "Bash",
+            "input": {"command": "echo hi"},
+            "permission_suggestions": suggestions,
+        });
+        json!({"type": "control_request", "request_id": id, "request": request})
+    };
+    let rule = |kept: &str| json!({"type": "addRules", "behavior": "allow", "destination": kept});
+    let suggestions = json!([rule("localSettings"), rule("userSettings")]);
+    for (id, suggestions, kept) in [
+        (
+            "a",
+            suggestions,
+            Some(json!([rule("session"), rule("session")])),
+        ),
+        ("b", Value::Null, None),
+    ] {
+        read(&mut session, ask(id, suggestions));
+        let answer = messages(&session.answer(id, Decision::AllowAlways));
+        let mut expected = json!({"behavior": "allow", "updatedInput": {"command": "echo hi"}});
+        if let Some(kept) = kept {
+            expected["updatedPermissions"] = kept;
+        }
+        assert_eq!(answer[0]["response"]["response"], expected, "{id}");
+    }
+
+    // Codex offers decisions with each request: one for the session, or one
+    // with a rule for the commands of this kind.
+    let mut session = chat(Cli::Codex);
+    session.opening();
+    let rule = json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["ls"]}});
+    for (id, offered, taken) in [
+        (1, json!(["accept", rule, "cancel"]), rule.clone()),
+        (
+            2,
+            json!(["accept", rule, "acceptForSession"]),
+            json!("acceptForSession"),
+        ),
+        (3, json!(["accept", "decline"]), json!("accept")),
+        (4, Value::Null, json!("accept")),
+    ] {
+        let method = "item/commandExecution/requestApproval";
+        let params = json!({"availableDecisions": offered});
+        read(
+            &mut session,
+            json!({"id": id, "method": method, "params": params}),
+        );
+        let answer = messages(&session.answer(&id.to_string(), Decision::AllowAlways));
+        assert_eq!(answer, [json!({"id": id, "result": {"decision": taken}})]);
+    }
+
+    // Antigravity offers options, each of a kind.
+    let mut session = chat(Cli::Antigravity);
+    open_antigravity(&mut session);
+    for (id, kinds, taken) in [
+        (
+            7,
+            &["allow_once", "allow_always", "reject_once"][..],
+            "the-allow_always",
+        ),
+        (8, &["allow_once", "reject_once"][..], "the-allow_once"),
+    ] {
+        read(&mut session, ask_antigravity(json!(id), kinds));
+        let answer = messages(&session.answer(&id.to_string(), Decision::AllowAlways));
+        let outcome = json!({"outcome": "selected", "optionId": taken});
+        assert_eq!(answer[0]["result"]["outcome"], outcome, "{id}");
+    }
+}
+
+/// The level between asking and everything is, for each CLI and each way
+/// to use it, the setting that the CLI has for it.
+#[test]
+fn the_level_between_asking_and_everything_is_the_one_of_each_cli() {
+    let edits = Conversation {
+        permissions: Permissions::Edits,
+        ..Conversation::default()
+    };
+    let arguments = |cli, mode| Session::new(cli, mode, &edits).arguments().to_vec();
+    let has = |arguments: &[String], argument: &str| arguments.iter().any(|one| one == argument);
+
+    let one_shot = arguments(Cli::ClaudeCode, Mode::OneShot);
+    assert!(has(&one_shot, "--permission-mode=acceptEdits"));
+    assert!(!has(&one_shot, "--permission-prompt-tool=stdio"));
+    let chatting = arguments(Cli::ClaudeCode, Mode::Chat);
+    assert!(has(&chatting, "--permission-mode=acceptEdits"));
+    assert!(has(&chatting, "--permission-prompt-tool=stdio"));
+
+    let one_shot = arguments(Cli::Codex, Mode::OneShot);
+    assert!(has(&one_shot, "--config=sandbox_mode=\"workspace-write\""));
+    let opening = messages(&Session::new(Cli::Codex, Mode::Chat, &edits).opening());
+    let thread = opening
+        .iter()
+        .find(|message| message["method"] == "thread/start");
+    let params = &thread.expect("the thread is opened")["params"];
+    assert_eq!(
+        (&params["approvalPolicy"], &params["sandbox"]),
+        (&json!("on-request"), &json!("workspace-write"))
+    );
+
+    let mut session = Session::new(Cli::Antigravity, Mode::Chat, &edits);
+    let opening = messages(&session.opening());
+    let opened = json!({"jsonrpc": "2.0", "id": opening[1]["id"], "result": {"sessionId": "s"}});
+    let (_, settings) = read(&mut session, opened);
+    assert_eq!(
+        settings[0]["params"],
+        json!({"sessionId": "s", "configId": "mode", "value": "accept-edits"})
+    );
+}

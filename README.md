@@ -37,6 +37,20 @@ It speaks to each CLI in two modes, through the interface that the CLI has for i
 
 Antigravity has a form for one prompt, `agy --print`, which the crate does not use: it takes no instructions for the agent.
 
+What the agent may do without asking has three levels. The one in the middle is the setting that each CLI has between asking and everything, so the line is where that CLI draws it:
+
+| | `ask` | `edits` | `everything` |
+|---|---|---|---|
+| Claude Code | Its default mode: it asks before it changes a file or runs a command. | Its mode that accepts edits: it changes the files of its folder, and asks before a command. | Every guard off. |
+| Codex | It asks before a command it does not know as safe. In a one-shot run, what it runs may write nothing. | It asks when it wants to go beyond its folder. What it runs may write in the folder, and nowhere else. | Every guard off. |
+| Antigravity | Its default mode: it asks before edits and commands. | Its mode that accepts edits. | Every guard off. |
+
+An answer that allows from now on is what each CLI offers for the request it answers, and a plain allow where the CLI offers nothing of the kind:
+
+- **Claude Code** suggests rules with a request. They are taken for this run of its program, and none is written to a file of settings.
+- **Codex** offers to allow for the session, or with a rule for the commands of this kind.
+- **Antigravity** offers an option that holds from now on, for some requests.
+
 ## The command
 
 `agent run <file>` does a run from a TOML file. The file holds the description that the library is given, under the same names:
@@ -47,7 +61,7 @@ Antigravity has a form for one prompt, `agy --print`, which the crate does not u
 - `[env]` holds variables to add to the environment of the command, which the program gets, or to give another value there.
 - `cwd` is the folder the program starts in, which is where the conversation takes place. Without it, that is the folder of the command.
 - `prompt` is the one prompt of a one-shot run. Without it, the run is a chat.
-- `[conversation]` holds `resume`, `instructions`, `model`, `effort` and `permissions`, which is `ask` or `everything`. All can be left out, and the agent then asks.
+- `[conversation]` holds `resume`, `instructions`, `model`, `effort` and `permissions`, which is `ask`, `edits` or `everything`. All can be left out, and the agent then asks.
 
 It prints each event as one line of JSON:
 
@@ -69,7 +83,7 @@ In a chat, it reads what to ask of the agent on its input, one line of JSON for 
 | Line | What it asks |
 |---|---|
 | `{"message":"…"}` | A message for the agent, which starts a turn. |
-| `{"answer":{"request":"p1","decision":"allow"}}` | The answer to the request for a permission that had this id: `allow` or `deny`. |
+| `{"answer":{"request":"p1","decision":"allow"}}` | The answer to the request for a permission that had this id: `allow`, `allow-always` or `deny`. |
 | `"interrupt"` | Stop the turn. |
 
 A line that is not a request is said on the standard error, and the chat goes on. A one-shot run reads nothing.

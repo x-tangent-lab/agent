@@ -92,6 +92,10 @@ pub enum Permissions {
     /// one-shot run.
     #[default]
     Ask,
+    /// To change the files of its folder besides. For the rest it asks, as
+    /// with [`Permissions::Ask`]. Each CLI has a setting between asking and
+    /// everything, and draws this line where that setting draws it.
+    Edits,
     /// Everything, with every guard of its CLI off: the agent can then do
     /// all that its program can.
     Everything,
@@ -103,6 +107,10 @@ pub enum Permissions {
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Decision {
     Allow,
+    /// Allow, and do not ask again for what is like it for as long as the
+    /// program runs, as far as its CLI offers that for this request. Where
+    /// it offers nothing of the kind, this is [`Decision::Allow`].
+    AllowAlways,
     Deny,
 }
 

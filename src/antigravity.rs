@@ -31,6 +31,9 @@ pub(crate) fn session(conversation: &Conversation) -> (Vec<String>, Wire) {
         // The mode in which Antigravity asks before edits and commands. A
         // user may have saved another one as the mode sessions start in.
         Permissions::Ask => settings.push(("mode", "default".to_owned())),
+        // The mode in which it changes the files of the folder without
+        // asking.
+        Permissions::Edits => settings.push(("mode", "accept-edits".to_owned())),
         Permissions::Everything => arguments.push("--dangerously-skip-permissions".to_owned()),
     }
     if let Some(model) = &conversation.model {
@@ -318,15 +321,17 @@ impl Chat for Sessions {
         let Some((id, options)) = self.asked.remove(request) else {
             return Vec::new();
         };
-        let wanted = match decision {
-            Decision::Allow => "allow",
-            Decision::Deny => "reject",
-        };
         // The option that holds for this once, and never one that would
-        // hold for ever when the caller did not say so.
-        let once = format!("{wanted}_once");
-        let mut options = options.as_array().into_iter().flatten();
-        let outcome = match options.find(|option| text(option, "kind") == once) {
+        // hold for ever when the caller did not say so. When it did, the
+        // one that holds from now on if there is one.
+        let wanted: &[&str] = match decision {
+            Decision::Allow => &["allow_once"],
+            Decision::AllowAlways => &["allow_always", "allow_once"],
+            Decision::Deny => &["reject_once"],
+        };
+        let options = || options.as_array().into_iter().flatten();
+        let of_kind = |kind: &&str| options().find(|option| text(option, "kind") == *kind);
+        let outcome = match wanted.iter().find_map(of_kind) {
             Some(option) => json!({"outcome": "selected", "optionId": option["optionId"]}),
             None => json!({"outcome": "cancelled"}),
         };

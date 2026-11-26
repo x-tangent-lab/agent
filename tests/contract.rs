@@ -109,7 +109,9 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
     let asked = |event: &Event| matches!(event, Event::Permission { .. });
     let prompt = "Run the shell command `echo from-shell > shell.txt`, then tell me the \
         secret word.";
-    let events = program.turn(prompt, Decision::Allow, None);
+    // Allowed from now on: each program has to take what the session
+    // makes of that.
+    let events = program.turn(prompt, Decision::AllowAlways, None);
     assert!(events.iter().any(asked), "{events:?}");
     let written = fs::read_to_string(folder.join("shell.txt")).unwrap_or_default();
     assert_eq!(written, "from-shell\n", "{events:?}");

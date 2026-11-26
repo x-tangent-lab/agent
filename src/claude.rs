@@ -34,17 +34,15 @@ fn arguments(mode: Mode, conversation: &Conversation) -> Vec<String> {
     if mode == Mode::Chat {
         arguments.push("--input-format=stream-json");
     }
-    match (conversation.permissions, mode) {
-        (Permissions::Everything, _) => arguments.push("--dangerously-skip-permissions"),
-        (Permissions::Ask, Mode::OneShot) => arguments.push("--permission-mode=default"),
+    match conversation.permissions {
+        Permissions::Everything => arguments.push("--dangerously-skip-permissions"),
+        Permissions::Ask => arguments.push("--permission-mode=default"),
+        Permissions::Edits => arguments.push("--permission-mode=acceptEdits"),
+    }
+    if conversation.permissions != Permissions::Everything && mode == Mode::Chat {
         // The program asks on its standard output, as it does for
         // Anthropic's own SDK.
-        (Permissions::Ask, Mode::Chat) => {
-            arguments.extend([
-                "--permission-mode=default",
-                "--permission-prompt-tool=stdio",
-            ]);
-        }
+        arguments.push("--permission-prompt-tool=stdio");
     }
     let mut arguments: Vec<String> = arguments.into_iter().map(String::from).collect();
     let options = [
@@ -64,8 +62,9 @@ fn arguments(mode: Mode, conversation: &Conversation) -> Vec<String> {
 /// The chat of the print mode, when its input is streamed too.
 #[derive(Default)]
 struct Streaming {
-    /// The input of each tool use that waits for a permission, by the id
-    /// of its request: allowing it gives the input back.
+    /// Each request for a permission that waits for its answer, by its
+    /// id: allowing it gives its input back, and allowing it from now on
+    /// gives back the rules that the program suggests.
     asked: HashMap<String, Value>,
     /// How many messages were sent whose turn has not ended.
     working: u32,
@@ -87,13 +86,28 @@ impl Chat for Streaming {
     }
 
     fn answer(&mut self, request: &str, decision: Decision) -> Vec<Value> {
-        let Some(input) = self.asked.remove(request) else {
+        let Some(asked) = self.asked.remove(request) else {
             return Vec::new();
         };
-        let response = match decision {
-            Decision::Allow => json!({"behavior": "allow", "updatedInput": input}),
+        let mut response = match decision {
+            Decision::Allow | Decision::AllowAlways => {
+                json!({"behavior": "allow", "updatedInput": asked["input"]})
+            }
             Decision::Deny => json!({"behavior": "deny", "message": "This action was denied."}),
         };
+        // The rules that the program suggests for not asking again. They
+        // are taken for this run, and none is written to a file of
+        // settings, wherever the program suggested to keep it.
+        let suggested = asked["permission_suggestions"].as_array();
+        if let (Decision::AllowAlways, Some(suggested)) = (decision, suggested) {
+            let for_this_run = |rule: &Value| {
+                let mut rule = rule.clone();
+                rule["destination"] = json!("session");
+                rule
+            };
+            let rules: Vec<Value> = suggested.iter().map(for_this_run).collect();
+            response["updatedPermissions"] = json!(rules);
+        }
         vec![json!({
             "type": "control_response",
             "response": {"subtype": "success", "request_id": request, "response": response},
@@ -116,7 +130,7 @@ impl Chat for Streaming {
             "control_request" => {
                 let request = &message["request"];
                 if text(request, "subtype") == "can_use_tool" {
-                    self.asked.insert(id.to_owned(), request["input"].clone());
+                    self.asked.insert(id.to_owned(), request.clone());
                     events.push(Event::Permission {
                         id: id.to_owned(),
                         tool: text(request, "tool_name").to_owned(),

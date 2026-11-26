@@ -24,6 +24,8 @@ fn arguments(conversation: &Conversation) -> Vec<String> {
     // sandbox alone decides what the agent may do.
     arguments.push(match conversation.permissions {
         Permissions::Ask => setting("sandbox_mode", "read-only"),
+        // What it runs may write in the folder, and nowhere else.
+        Permissions::Edits => setting("sandbox_mode", "workspace-write"),
         Permissions::Everything => "--dangerously-bypass-approvals-and-sandbox".to_owned(),
     });
     if let Some(model) = &conversation.model {

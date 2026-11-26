@@ -40,6 +40,9 @@ fn open(conversation: &Conversation) -> Value {
         // Codex asks before any command or change it does not know as
         // safe, and what it runs may only write in the folder.
         Permissions::Ask => ("untrusted", "workspace-write"),
+        // Codex asks when it wants to go beyond the folder, and no more
+        // for what stays in it.
+        Permissions::Edits => ("on-request", "workspace-write"),
         Permissions::Everything => ("never", "danger-full-access"),
     };
     let mut params = json!({"approvalPolicy": approval, "sandbox": sandbox});
@@ -224,6 +227,22 @@ impl Threaded {
     }
 }
 
+/// The decision that allows a request and what is like it from now on,
+/// among the ones that Codex offers for this request: for the session, or
+/// with the rule that Codex proposes for the commands of this kind. Where
+/// it offers neither, the one that allows this request alone.
+fn lasting(request: &Value) -> Value {
+    let offered = request["availableDecisions"].as_array();
+    let offered = || offered.into_iter().flatten();
+    let for_the_session = offered().find(|decision| *decision == "acceptForSession");
+    let with_a_rule =
+        offered().find(|decision| decision.get("acceptWithExecpolicyAmendment").is_some());
+    for_the_session
+        .or(with_a_rule)
+        .cloned()
+        .unwrap_or_else(|| json!("accept"))
+}
+
 impl Chat for Threaded {
     fn opening(&mut self) -> Vec<Value> {
         self.sent.insert(INITIALIZE, Sent::Initialize);
@@ -256,19 +275,19 @@ impl Chat for Threaded {
         let Some((id, method, params)) = self.asked.remove(request) else {
             return Vec::new();
         };
-        let allowed = decision == Decision::Allow;
-        let result = match method.as_str() {
+        let result = match (method.as_str(), decision) {
             // The agent asks for permissions that last, and gets them for
             // the turn, or none.
-            "item/permissions/requestApproval" => {
-                let granted = if allowed {
-                    params["permissions"].clone()
-                } else {
-                    json!({})
+            ("item/permissions/requestApproval", decision) => {
+                let granted = match decision {
+                    Decision::Allow | Decision::AllowAlways => params["permissions"].clone(),
+                    Decision::Deny => json!({}),
                 };
                 json!({"permissions": granted, "scope": "turn"})
             }
-            _ => json!({"decision": if allowed { "accept" } else { "decline" }}),
+            (_, Decision::Allow) => json!({"decision": "accept"}),
+            (_, Decision::AllowAlways) => json!({"decision": lasting(&params)}),
+            (_, Decision::Deny) => json!({"decision": "decline"}),
         };
         vec![json!({"id": id, "result": result})]
     }
