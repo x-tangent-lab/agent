@@ -114,6 +114,10 @@ impl Chat for Streaming {
         })]
     }
 
+    fn busy(&self) -> bool {
+        self.working > 0
+    }
+
     fn interrupt(&mut self) -> Vec<Value> {
         self.interrupted = self.working > 0;
         self.interrupts += 1;

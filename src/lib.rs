@@ -259,6 +259,8 @@ pub(crate) trait Chat {
     fn answer(&mut self, request: &str, decision: Decision) -> Vec<Value>;
     /// The messages that stop the turn.
     fn interrupt(&mut self) -> Vec<Value>;
+    /// Whether a message waits to be sent, or a turn is not over.
+    fn busy(&self) -> bool;
     /// Reads one message of the program: the events it stands for, and the
     /// messages to write back.
     fn read(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>);
@@ -327,6 +329,16 @@ impl Session {
         match (&mut self.wire, self.mode) {
             (Wire::Chat(chat), Mode::Chat) => lines(&chat.answer(request, decision)),
             _ => Vec::new(),
+        }
+    }
+
+    /// Whether a chat has work that is not over: a message that the session
+    /// holds until the program can take it, or a turn that has not ended.
+    /// A program whose input is closed meanwhile may drop that work.
+    pub fn busy(&self) -> bool {
+        match &self.wire {
+            Wire::Prompt(_) => false,
+            Wire::Chat(chat) => chat.busy(),
         }
     }
 

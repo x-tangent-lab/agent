@@ -67,10 +67,11 @@ pub enum Request {
 
 /// What the caller of a chat speaks to the agent through.
 ///
-/// Dropping it ends the chat: the program's input is closed once all that
-/// was asked for is written, and the program then ends by itself. A
-/// one-shot run takes nothing after its prompt, and what is asked of it is
-/// lost.
+/// Dropping it ends the chat, and cuts nothing short: the turns that were
+/// asked for run to their end, then the program's input is closed, and the
+/// program ends by itself. What the agent asks for meanwhile is denied,
+/// since nobody is left to answer. A one-shot run takes nothing after its
+/// prompt, and what is asked of it is lost.
 #[derive(Debug)]
 pub struct Speaker {
     requests: Sender<Request>,
@@ -185,6 +186,7 @@ impl Run {
             // A one-shot run takes nothing after its prompt.
             asked: self.prompt.is_none().then_some((woken, asked)),
             over: false,
+            asking: Vec::new(),
             stopped,
             events,
         };
@@ -333,6 +335,9 @@ struct Carrier {
     asked: Option<(PipeReader, Receiver<Request>)>,
     /// Whether the caller has ended the chat.
     over: bool,
+    /// The requests for a permission that the caller was told of and has
+    /// not answered, by their ids.
+    asking: Vec<String>,
     /// It ends when the caller lets go of the run.
     stopped: PipeReader,
     events: Sender<Event>,
@@ -359,7 +364,11 @@ impl Carrier {
     /// Carries the run until the program ends or the caller lets go of it.
     fn carry(&mut self) {
         loop {
-            if self.unwritten.is_empty() && (self.over || self.session.done_writing()) {
+            // A chat that the caller has ended goes on for as long as it
+            // has work: a program whose input closes may drop a turn that
+            // runs, or never get a message that the session still holds.
+            let ended = self.over && !self.session.busy();
+            if self.unwritten.is_empty() && (ended || self.session.done_writing()) {
                 self.input = None;
             }
             let ready = self.wait();
@@ -452,15 +461,21 @@ impl Carrier {
         for request in asked.try_iter() {
             let bytes = match request {
                 Request::Message(text) => self.session.message(&text),
-                Request::Answer { request, decision } => self.session.answer(&request, decision),
+                Request::Answer { request, decision } => {
+                    self.asking.retain(|waiting| *waiting != request);
+                    self.session.answer(&request, decision)
+                }
                 Request::Interrupt => self.session.interrupt(),
             };
-            if self.input.is_some() {
-                self.unwritten.extend(bytes);
-            }
+            self.give(bytes);
         }
         if over {
             self.over = true;
+            // Nobody is left to answer what the agent has asked for.
+            for request in std::mem::take(&mut self.asking) {
+                let denial = self.session.answer(&request, Decision::Deny);
+                self.give(denial);
+            }
         } else {
             self.asked = Some((woken, asked));
         }
@@ -498,15 +513,30 @@ impl Carrier {
             }
         };
         let reading = self.session.read(&bytes[..length]);
+        self.give(reading.reply);
         for event in reading.events {
+            if let Event::Permission { id, .. } = &event {
+                if self.over {
+                    // Nobody is left to answer.
+                    let denial = self.session.answer(id, Decision::Deny);
+                    self.give(denial);
+                } else {
+                    self.asking.push(id.clone());
+                }
+            }
             // A caller that listens no more has let go of the run, or is
             // about to.
             let _ = self.events.send(event);
         }
-        if self.input.is_some() {
-            self.unwritten.extend(reading.reply);
-        }
         true
+    }
+
+    /// Adds bytes to what is to be written to the program, if it still
+    /// takes any.
+    fn give(&mut self, bytes: Vec<u8>) {
+        if self.input.is_some() {
+            self.unwritten.extend(bytes);
+        }
     }
 }
 

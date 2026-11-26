@@ -14,6 +14,8 @@ choose what it does before it reads anything:
 - `leave <file>` starts such a process, and leaves it running when it ends.
 - `exit <code>` ends with this code.
 - `killed` is ended by a signal.
+- `abrupt`, in a chat, takes a moment over each line of its input, and is
+  gone at once when its input ends, whatever it was doing.
 
 An argument `--say=<text>` makes it say that text first, and the prompt
 `where?` makes it say its folder and the variable `STAND_IN` of its
@@ -27,9 +29,11 @@ say the answer, and the message `wait` makes it wait for an interrupt.
 import fcntl
 import json
 import os
+import queue
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 ANSWERS = {
@@ -60,8 +64,25 @@ def answer(text):
     return ANSWERS.get(text, f"heard {text.split(' ')[0]} of {len(text)}")
 
 
-def chat():
-    for line in sys.stdin:
+def abruptly():
+    """The lines of the input, for a program that takes a moment over each and
+    that is gone at once when its input ends."""
+    lines = queue.Queue()
+
+    def listen():
+        for line in sys.stdin:
+            lines.put(line)
+        os._exit(0)
+
+    threading.Thread(target=listen, daemon=True).start()
+    while True:
+        line = lines.get()
+        time.sleep(0.2)
+        yield line
+
+
+def chat(lines):
+    for line in lines:
         message = json.loads(line)
         if message["type"] != "user":
             continue
@@ -73,16 +94,16 @@ def chat():
                 "input": {"command": "rm -r build"},
             }
             write({"type": "control_request", "request_id": "p1", "request": request})
-            response = json.loads(sys.stdin.readline())["response"]
+            response = json.loads(next(lines))["response"]
             say(response["response"]["behavior"])
             finish()
         elif text == "probe":
             request = {"subtype": "hook_callback"}
             write({"type": "control_request", "request_id": "h1", "request": request})
-            say(json.loads(sys.stdin.readline())["response"]["subtype"])
+            say(json.loads(next(lines))["response"]["subtype"])
             finish()
         elif text == "wait":
-            asked = json.loads(sys.stdin.readline())
+            asked = json.loads(next(lines))
             finish(failed=asked["request"]["subtype"] == "interrupt")
         else:
             say(answer(text))
@@ -120,7 +141,7 @@ elif behaviour == "killed":
     os.kill(os.getpid(), signal.SIGTERM)
 
 if "--input-format=stream-json" in sys.argv:
-    chat()
+    chat(abruptly() if behaviour == "abrupt" else iter(sys.stdin.readline, ""))
 else:
     say(answer(sys.stdin.read()))
     finish()

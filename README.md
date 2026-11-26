@@ -24,7 +24,7 @@ A run:
 - Give the program one prompt, or all that the caller of a chat asks for, in the order it was asked: a message, the answer to a request for a permission, an interrupt.
 - Give the caller the events of the program in the order they came, then how the program ended.
 - Wait on neither side: a program that writes before it reads, or that never reads, holds nothing up.
-- End a chat when the caller lets go of it, once the program has taken all that was asked.
+- End a chat when the caller lets go of it, and cut nothing short: the turns that were asked for run to their end first, whatever the program does when its input ends. What the agent asks for meanwhile is denied, since nobody is left to answer.
 - Leave nothing behind. The program runs in a process group of its own, and what it started and left there is killed when the program has ended, when the caller lets go of the run, and when the caller itself is gone, however that happened.
 
 It speaks to each CLI in two modes, through the interface that the CLI has for it:
@@ -78,7 +78,7 @@ It prints each event as one line of JSON:
 | `{"ended":"done"}` | The turn is over. It is `"interrupted"` after an interrupt, and `{"failed":"…"}` with the reason when it failed. |
 | `{"other":…}` | A message that has no meaning in these terms, as the program wrote it. |
 
-In a chat, it reads what to ask of the agent on its input, one line of JSON for each request, and the end of its input ends the chat:
+In a chat, it reads what to ask of the agent on its input, one line of JSON for each request. The end of its input ends the chat, once the turns that were asked for are over:
 
 | Line | What it asks |
 |---|---|

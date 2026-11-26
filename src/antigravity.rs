@@ -338,6 +338,10 @@ impl Chat for Sessions {
         vec![json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": outcome}})]
     }
 
+    fn busy(&self) -> bool {
+        self.running > 0 || !self.waiting.is_empty()
+    }
+
     fn interrupt(&mut self) -> Vec<Value> {
         match &self.session {
             Some(session) if self.running > 0 => {

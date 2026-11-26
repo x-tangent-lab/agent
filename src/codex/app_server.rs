@@ -292,6 +292,10 @@ impl Chat for Threaded {
         vec![json!({"id": id, "result": result})]
     }
 
+    fn busy(&self) -> bool {
+        self.coming > 0 || self.turn.is_some()
+    }
+
     fn interrupt(&mut self) -> Vec<Value> {
         match (&self.thread, &self.turn) {
             (Some(thread), Some(turn)) => {

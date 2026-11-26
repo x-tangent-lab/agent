@@ -126,6 +126,36 @@ fn what_a_chat_is_asked_reaches_the_program_in_order_until_the_caller_lets_go() 
     assert_eq!(running.ended().unwrap().code(), Some(0));
 }
 
+/// Letting go of a chat cuts nothing short, whatever its program does when
+/// its input ends: the turns that were asked for run to their end first,
+/// also for a program that would be gone at once. What the agent asks for
+/// meanwhile is denied, since nobody is left to answer: a request that
+/// comes after the caller has let go, and one that was waiting then.
+#[test]
+fn letting_go_of_a_chat_lets_its_turns_end_and_denies_what_is_asked() {
+    let (speaker, mut running) = run(None, "abrupt").start().unwrap();
+    speaker.ask(Request::Message("one".into()));
+    speaker.ask(Request::Message("ask".into()));
+    drop(speaker);
+    let events: Vec<Event> = running.by_ref().collect();
+    assert_eq!(texts(&events), ["heard one of 3", "deny"]);
+    assert_eq!(ended(&events, &End::Done), 2);
+    assert_eq!(running.ended().unwrap().code(), Some(0));
+
+    let (speaker, mut running) = run(None, "abrupt").start().unwrap();
+    speaker.ask(Request::Message("ask".into()));
+    let mut speaker = Some(speaker);
+    let mut events = Vec::new();
+    for event in &mut running {
+        if matches!(event, Event::Permission { .. }) {
+            drop(speaker.take());
+        }
+        events.push(event);
+    }
+    assert_eq!(texts(&events), ["deny"]);
+    assert_eq!(ended(&events, &End::Done), 1);
+}
+
 /// A run leaves nothing behind, however it ends: its program ends by itself
 /// and leaves a process running, or the caller lets go of a program that
 /// runs with a process it started.
