@@ -4,11 +4,16 @@ mod antigravity;
 mod claude;
 mod codex;
 mod json;
+mod run;
 
 use serde_json::Value;
 
+pub use crate::run::{Request, Run, Running, Speaker};
+
 /// The CLI of a coding agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Cli {
     /// Anthropic's `claude`.
     ClaudeCode,
@@ -59,7 +64,9 @@ pub enum Mode {
 
 /// What a conversation is opened with. It takes place in the folder where
 /// the caller starts the program.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct Conversation {
     /// The id of an earlier conversation to go on with, as an
     /// [`Event::Conversation`] gave it. `None` starts a new one.
@@ -76,11 +83,14 @@ pub struct Conversation {
 }
 
 /// What the agent may do without asking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Permissions {
     /// What the rules of its CLI allow, which is little more than reading.
     /// For the rest it asks the caller in a chat, and goes without in a
     /// one-shot run.
+    #[default]
     Ask,
     /// Everything, with every guard of its CLI off. For an agent that the
     /// caller runs inside a sandbox.
@@ -89,6 +99,8 @@ pub enum Permissions {
 
 /// The caller's answer to a request for a permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Decision {
     Allow,
     Deny,
@@ -96,6 +108,8 @@ pub enum Decision {
 
 /// What a program says, in the terms that all CLIs share.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Event {
     /// The id of the conversation, to resume it with. It comes once, and
     /// again if the id changes.
@@ -137,6 +151,8 @@ pub enum Event {
 
 /// How a turn ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum End {
     Done,
     /// The caller interrupted it.
@@ -147,6 +163,7 @@ pub enum End {
 
 /// The tokens that were used.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Usage {
     pub counts: Counts,
     /// The tokens the model read, those read from a cache included.
@@ -161,6 +178,8 @@ pub struct Usage {
 
 /// What a [`Usage`] counts. Each CLI reports one of the two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Counts {
     /// The turn that just ended: the usage of a conversation is the sum.
     Turn,
@@ -171,6 +190,7 @@ pub enum Counts {
 
 /// One limit of the account's plan.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Limit {
     /// The length of the window the limit counts over, in minutes, when
     /// the CLI says it.

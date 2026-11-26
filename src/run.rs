@@ -1,0 +1,410 @@
+//! A run of the program of a CLI: starts it, carries bytes between it and
+//! the session that speaks to it, and tells the caller what it says.
+//!
+//! Nothing here waits on one side while the other has something to say: a
+//! program that writes before it reads, or that never reads, holds nothing
+//! up.
+
+use std::io::{self, ErrorKind, PipeReader, PipeWriter, Read, Write, pipe};
+use std::os::fd::{AsFd, OwnedFd};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::{self, JoinHandle};
+
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::io::Errno;
+use rustix::process::{Pid, PidfdFlags, pidfd_open};
+
+use crate::{Cli, Conversation, Decision, Event, Mode, Session};
+
+/// A run of the program of a CLI, in the folder and with the environment of
+/// whoever starts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
+pub struct Run {
+    pub cli: Cli,
+    /// The program of the CLI: a path, or a name that is looked for where
+    /// the system looks for programs.
+    pub program: PathBuf,
+    /// The one prompt of a one-shot run. `None` runs a chat: the program
+    /// then takes what the caller asks for through a [`Speaker`].
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub prompt: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub conversation: Conversation,
+}
+
+/// What the caller of a chat asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum Request {
+    /// A message for the agent, which starts a turn.
+    Message(String),
+    /// The answer to the request for a permission that an
+    /// [`Event::Permission`] carried, with the id it had. It does nothing
+    /// when no request with this id waits for an answer.
+    Answer { request: String, decision: Decision },
+    /// Stop the turn, which then ends as interrupted.
+    Interrupt,
+}
+
+/// What the caller of a chat speaks to the agent through.
+///
+/// Dropping it ends the chat: the program's input is closed once all that
+/// was asked for is written, and the program then ends by itself. A
+/// one-shot run takes nothing after its prompt, and what is asked of it is
+/// lost.
+#[derive(Debug)]
+pub struct Speaker {
+    requests: Sender<Request>,
+    /// A byte tells the thread that carries the run that a request waits.
+    /// Its end tells that none will come any more.
+    wake: PipeWriter,
+}
+
+impl Speaker {
+    /// Asks for something. It is written to the program when the program
+    /// can take it, and this does not wait for that.
+    pub fn ask(&self, request: Request) {
+        if self.requests.send(request).is_ok() {
+            // A pipe that is full already says that a request waits.
+            let _ = (&self.wake).write(&[0]);
+        }
+    }
+}
+
+/// A run that has started.
+///
+/// It gives what the program says, in the order it says it, and waits for
+/// the next thing when asked for it. It gives nothing more once the
+/// program has ended. The run goes on whether its events are taken or not.
+///
+/// Dropping it kills the program, and returns once that is done. What the
+/// program started itself is not killed: a caller that needs all of it gone
+/// runs it in a sandbox.
+#[derive(Debug)]
+pub struct Running {
+    events: Receiver<Event>,
+    /// The program is killed when this is closed.
+    stop: Option<PipeWriter>,
+    /// The thread that carries the run.
+    carrier: Option<JoinHandle<io::Result<ExitStatus>>>,
+}
+
+impl Run {
+    /// Starts the program, with the arguments of its conversation and the
+    /// environment that keeps it from updating itself. Its standard error
+    /// is the caller's own.
+    pub fn start(&self) -> io::Result<(Speaker, Running)> {
+        let mode = match self.prompt {
+            Some(_) => Mode::OneShot,
+            None => Mode::Chat,
+        };
+        let mut session = Session::new(self.cli, mode, &self.conversation);
+        let (stopped, stop) = pipe()?;
+        let (woken, wake) = pipe()?;
+        never_wait(&woken)?;
+        never_wait(&wake)?;
+        let (requests, asked) = mpsc::channel();
+        let (events, told) = mpsc::channel();
+
+        let mut unwritten = session.opening();
+        if let Some(prompt) = &self.prompt {
+            unwritten.extend(session.message(prompt));
+        }
+        // The thread is there before the program, so that no program is
+        // ever left with nothing that carries it.
+        let (give, given) = mpsc::channel::<(Carrier, Child)>();
+        let carrier = thread::Builder::new()
+            .name("agent run".into())
+            .spawn(move || {
+                // Nothing comes when the program could not be started.
+                let (carrier, program) = given.recv().map_err(io::Error::other)?;
+                carrier.run(program)
+            })?;
+        let mut program = Command::new(&self.program)
+            .args(session.arguments())
+            .envs(self.cli.needs().no_update.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let (ended, input, output) = watch(&mut program).inspect_err(|_| end(&mut program))?;
+        let carried = Carrier {
+            session,
+            ended,
+            input: Some(input),
+            output: Some(output),
+            unwritten,
+            // A one-shot run takes nothing after its prompt.
+            asked: self.prompt.is_none().then_some((woken, asked)),
+            over: false,
+            stopped,
+            events,
+        };
+        // The thread waits for it, and nothing else ends the thread.
+        let _ = give.send((carried, program));
+        let speaker = Speaker { requests, wake };
+        let running = Running {
+            events: told,
+            stop: Some(stop),
+            carrier: Some(carrier),
+        };
+        Ok((speaker, running))
+    }
+}
+
+impl Iterator for Running {
+    type Item = Event;
+
+    /// Waits for the next thing that the program says. It is `None` once
+    /// the program has ended.
+    fn next(&mut self) -> Option<Event> {
+        self.events.recv().ok()
+    }
+}
+
+impl Running {
+    /// Waits for the program to end by itself, and says how it ended. The
+    /// events that were not taken are lost.
+    ///
+    /// The program of a chat ends once the caller has let go of the
+    /// [`Speaker`].
+    pub fn ended(mut self) -> io::Result<ExitStatus> {
+        let carried = self.carrier.take().map(JoinHandle::join);
+        match carried {
+            Some(Ok(ended)) => ended,
+            _ => Err(io::Error::other("the thread that carried the run is gone")),
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.take();
+        if let Some(carrier) = self.carrier.take() {
+            let _ = carrier.join();
+        }
+    }
+}
+
+/// What tells that a program has ended, with the caller's ends of its
+/// input and its output, which never wait.
+fn watch(program: &mut Child) -> io::Result<(OwnedFd, ChildStdin, ChildStdout)> {
+    let missing = || io::Error::other("the program has no pipe");
+    let input = program.stdin.take().ok_or_else(missing)?;
+    let output = program.stdout.take().ok_or_else(missing)?;
+    // The program's ends stay as they are: only these never wait.
+    never_wait(&input)?;
+    never_wait(&output)?;
+    let ended = pidfd_open(Pid::from_child(program), PidfdFlags::empty())?;
+    Ok((ended, input, output))
+}
+
+/// Kills a program and waits until it is gone.
+fn end(program: &mut Child) {
+    let _ = program.kill();
+    let _ = program.wait();
+}
+
+/// What carries a run, on a thread of its own.
+struct Carrier {
+    session: Session,
+    /// Readable once the program has ended.
+    ended: OwnedFd,
+    /// The program's standard input, until nothing more goes to it.
+    input: Option<ChildStdin>,
+    /// The program's standard output, until it has ended.
+    output: Option<ChildStdout>,
+    /// What is still to be written to the program.
+    unwritten: Vec<u8>,
+    /// What the caller of a chat asks for, with what tells that it asked,
+    /// until the caller has ended the chat.
+    asked: Option<(PipeReader, Receiver<Request>)>,
+    /// Whether the caller has ended the chat.
+    over: bool,
+    /// It ends when the caller lets go of the run.
+    stopped: PipeReader,
+    events: Sender<Event>,
+}
+
+/// What can go on without waiting.
+#[derive(Default)]
+struct Ready {
+    stopped: bool,
+    ended: bool,
+    asked: bool,
+    input: bool,
+    output: bool,
+}
+
+impl Carrier {
+    /// Carries the run until the program ends or the caller lets go of it,
+    /// and returns how the program ended.
+    fn run(mut self, mut program: Child) -> io::Result<ExitStatus> {
+        loop {
+            if self.unwritten.is_empty() && (self.over || self.session.done_writing()) {
+                self.input = None;
+            }
+            let ready = self.wait();
+            if ready.stopped {
+                end(&mut program);
+                return program.wait();
+            }
+            if ready.asked {
+                self.hear();
+            }
+            if ready.input {
+                self.write();
+            }
+            if ready.output {
+                self.read();
+            }
+            if ready.ended {
+                // What it wrote before it ended is still to be read. A
+                // process it left behind may hold the stream open, and is
+                // not waited for.
+                while self.read() {}
+                return program.wait();
+            }
+        }
+    }
+
+    /// Waits until something can go on, and says what.
+    fn wait(&self) -> Ready {
+        loop {
+            let asked = self.asked.as_ref().map(|(woken, _)| woken.as_fd());
+            let writing = self.input.as_ref().filter(|_| !self.unwritten.is_empty());
+            let streams = [
+                (asked, PollFlags::IN),
+                (writing.map(AsFd::as_fd), PollFlags::OUT),
+                (self.output.as_ref().map(AsFd::as_fd), PollFlags::IN),
+            ];
+            let mut watch = vec![
+                PollFd::new(&self.stopped, PollFlags::IN),
+                PollFd::new(&self.ended, PollFlags::IN),
+            ];
+            // Where each stream that is open is watched.
+            let mut places = [None; 3];
+            for (place, (stream, flags)) in places.iter_mut().zip(streams) {
+                if let Some(stream) = stream {
+                    *place = Some(watch.len());
+                    watch.push(PollFd::from_borrowed_fd(stream, flags));
+                }
+            }
+            match poll(&mut watch, None) {
+                Err(Errno::INTR) => {}
+                Ok(_) => {
+                    // A stream that closed or broke is ready too: reading
+                    // or writing it then says so.
+                    let ready =
+                        |at: Option<usize>| at.is_some_and(|at| !watch[at].revents().is_empty());
+                    return Ready {
+                        stopped: ready(Some(0)),
+                        ended: ready(Some(1)),
+                        asked: ready(places[0]),
+                        input: ready(places[1]),
+                        output: ready(places[2]),
+                    };
+                }
+                // Nothing here can be watched any more.
+                Err(_) => {
+                    return Ready {
+                        stopped: true,
+                        ..Ready::default()
+                    };
+                }
+            }
+        }
+    }
+
+    /// Takes what the caller asked for since the last time, and notes
+    /// whether the caller has ended the chat.
+    fn hear(&mut self) {
+        let Some((mut woken, asked)) = self.asked.take() else {
+            return;
+        };
+        let over = loop {
+            match woken.read(&mut [0; 64]) {
+                Ok(0) => break true,
+                Ok(_) => {}
+                Err(error) if not_now(&error) => break false,
+                Err(_) => break true,
+            }
+        };
+        // The caller asks before it tells, and lets go of what it asks
+        // through before it stops telling: nothing it asked for is missed.
+        for request in asked.try_iter() {
+            let bytes = match request {
+                Request::Message(text) => self.session.message(&text),
+                Request::Answer { request, decision } => self.session.answer(&request, decision),
+                Request::Interrupt => self.session.interrupt(),
+            };
+            if self.input.is_some() {
+                self.unwritten.extend(bytes);
+            }
+        }
+        if over {
+            self.over = true;
+        } else {
+            self.asked = Some((woken, asked));
+        }
+    }
+
+    /// Writes what the program takes now of what is to be written.
+    fn write(&mut self) {
+        let Some(input) = &mut self.input else { return };
+        match input.write(&self.unwritten) {
+            Ok(written) => {
+                self.unwritten.drain(..written);
+            }
+            Err(error) if not_now(&error) => {}
+            // The program reads no more.
+            Err(_) => {
+                self.input = None;
+                self.unwritten.clear();
+            }
+        }
+    }
+
+    /// Reads what the program wrote, and tells what it stands for. Returns
+    /// whether there may be more right now.
+    fn read(&mut self) -> bool {
+        let Some(output) = &mut self.output else {
+            return false;
+        };
+        let mut bytes = vec![0; 64 * 1024];
+        let length = match output.read(&mut bytes) {
+            Ok(length @ 1..) => length,
+            Err(error) if not_now(&error) => return false,
+            Ok(0) | Err(_) => {
+                self.output = None;
+                return false;
+            }
+        };
+        let reading = self.session.read(&bytes[..length]);
+        for event in reading.events {
+            // A caller that listens no more has let go of the run, or is
+            // about to.
+            let _ = self.events.send(event);
+        }
+        if self.input.is_some() {
+            self.unwritten.extend(reading.reply);
+        }
+        true
+    }
+}
+
+/// Whether reading or writing would have had to wait, or was interrupted.
+fn not_now(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
+}
+
+/// Makes reading and writing this end of a pipe never wait.
+fn never_wait(end: impl AsFd) -> io::Result<()> {
+    let flags = fcntl_getfl(&end)?;
+    Ok(fcntl_setfl(&end, flags | OFlags::NONBLOCK)?)
+}

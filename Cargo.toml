@@ -5,5 +5,29 @@ edition = "2024"
 publish = false
 description = "Speak to the CLI of a coding agent through one interface."
 
+[features]
+default = ["command"]
+# A run can be read from data, and what it is asked and what it tells can
+# be read and written as data.
+serde = ["dep:serde"]
+# The `agent` command, which runs what a TOML file describes.
+command = ["serde", "dep:cli-support"]
+
+[[bin]]
+name = "agent"
+required-features = ["command"]
+# The documentation of the crate is that of its library.
+doc = false
+
+[[test]]
+name = "command"
+required-features = ["command"]
+
 [dependencies]
+cli-support = { path = "../cli-support", optional = true }
+rustix = { workspace = true, features = ["event", "fs", "process"] }
+serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+test-support = { path = "../test-support" }
