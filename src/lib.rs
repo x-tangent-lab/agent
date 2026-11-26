@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod acp;
 mod antigravity;
 mod claude;
 mod codex;
