@@ -23,6 +23,10 @@ doc = false
 name = "command"
 required-features = ["command"]
 
+[[test]]
+name = "readme"
+required-features = ["command"]
+
 [dependencies]
 cli-support = { path = "../cli-support", optional = true }
 rustix = { workspace = true, features = ["event", "fs", "process"] }

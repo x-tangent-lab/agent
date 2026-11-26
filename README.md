@@ -4,6 +4,10 @@ Speak to the CLI of a coding agent through one interface, whichever CLI it is: C
 
 ## Scope
 
+It works at two levels. A session translates: it turns what the caller wants into bytes for the program of a CLI, and the bytes of that program into events. A run starts the program and carries those bytes itself.
+
+A session:
+
 - Give the arguments to start a CLI's program with, for a conversation that is new or resumed, with its instructions, its model, its effort and what the agent may do without asking.
 - Turn what the caller wants into the bytes to write to the program: a message, the answer to a request for a permission, an interrupt.
 - Turn the bytes the program writes into events that all CLIs share: the id of the conversation, text, reasoning, a tool call and its result, a request for a permission, the tokens used, the limits of the plan, and the end of a turn. Anything else passes through as the program wrote it.
@@ -12,6 +16,15 @@ Speak to the CLI of a coding agent through one interface, whichever CLI it is: C
 - Deny by itself, in a one-shot run over a chat interface, what the agent asks for: nobody is there to answer.
 - Refuse at once a request of the program that is not for a permission, so that the program never waits for an answer that will not come.
 - Say what the program of a CLI needs around it, whoever starts it: the destinations it must reach, the file that holds its login, and the environment that keeps it from updating itself.
+
+A run:
+
+- Start the program of a CLI that a description names, with the arguments of its conversation and the environment that keeps it from updating itself. The folder and the rest of the environment are those of the caller.
+- Give the program one prompt, or all that the caller of a chat asks for, in the order it was asked: a message, the answer to a request for a permission, an interrupt.
+- Give the caller the events of the program in the order they came, then how the program ended.
+- Wait on neither side: a program that writes before it reads, or that never reads, holds nothing up.
+- End a chat when the caller lets go of it, once the program has taken all that was asked.
+- Kill the program when the caller lets go of the run.
 
 It speaks to each CLI in two modes, through the interface that the CLI has for it:
 
@@ -23,9 +36,46 @@ It speaks to each CLI in two modes, through the interface that the CLI has for i
 
 Antigravity has a form for one prompt, `agy --print`, which the crate does not use: it takes no instructions for the agent.
 
+## The command
+
+`agent run <file>` does a run from a TOML file. The file holds the description that the library is given, under the same names:
+
+- `cli` is `claude-code`, `codex` or `antigravity`.
+- `program` is the program of that CLI: a path, or a name that is looked for where the system looks for programs.
+- `prompt` is the one prompt of a one-shot run. Without it, the run is a chat.
+- `[conversation]` holds `resume`, `instructions`, `model`, `effort` and `permissions`, which is `ask` or `everything`. All can be left out, and the agent then asks.
+
+It prints each event as one line of JSON:
+
+| Line | What it says |
+|---|---|
+| `{"conversation":"0b0d"}` | The id of the conversation, to resume it with. |
+| `{"text":"Jupiter."}` | Text the agent wrote. |
+| `{"thinking":"…"}` | Reasoning the agent shows. |
+| `{"tool-call":{"id":"t1","name":"Bash","input":{…}}}` | The agent starts to use a tool. |
+| `{"tool-result":{"id":"t1","output":"…","failed":false}}` | The use of that tool ended. |
+| `{"permission":{"id":"p1","tool":"Bash","input":{…}}}` | The agent asks whether it may do something, and waits. |
+| `{"usage":{"counts":"turn","input":12,"cached":0,"output":3,"cost":null}}` | The tokens that were used, by the turn or by the whole `conversation`. |
+| `{"limits":[{"window_minutes":300,"used":0.4,"resets_at":1790000000}]}` | How much of the account's plan is used. |
+| `{"ended":"done"}` | The turn is over. It is `"interrupted"` after an interrupt, and `{"failed":"…"}` with the reason when it failed. |
+| `{"other":…}` | A message that has no meaning in these terms, as the program wrote it. |
+
+In a chat, it reads what to ask of the agent on its input, one line of JSON for each request, and the end of its input ends the chat:
+
+| Line | What it asks |
+|---|---|
+| `{"message":"…"}` | A message for the agent, which starts a turn. |
+| `{"answer":{"request":"p1","decision":"allow"}}` | The answer to the request for a permission that had this id: `allow` or `deny`. |
+| `"interrupt"` | Stop the turn. |
+
+A line that is not a request is said on the standard error, and the chat goes on. A one-shot run reads nothing.
+
+The command ends with the status of the program, with 128 plus the number of the signal that ended the program, as in a shell, and with 125 when it cannot run what the file describes. What the program writes on its standard error comes out on that of the command.
+
 ## What it does not do
 
-- Start a program, write to it, read from it or end it. The caller does, with the binary and in the folder of its choice.
+- End what the program of a CLI started itself, when a run is let go of. Nor end the program when the command is killed. A caller that needs all of it gone runs the command in a sandbox.
+- Limit how long a run takes.
 - Run the screen of a CLI in a terminal.
 - Keep the history of a conversation.
 - Make the CLIs count tokens the same way. Claude Code and Antigravity count each turn, and Codex counts the whole conversation so far: each count says which of the two it is. Only Claude Code gives a cost.
@@ -49,13 +99,163 @@ Sandboxes, or anything else of Lane. It is given a choice of CLI and bytes, and 
 
 ## Requirements
 
-Nothing to build it. To use it, the CLI of the agent, logged in.
+Linux 5.3 or later for a run, which watches the program through a file descriptor of its process. To use it, the CLI of the agent, logged in.
 
 ## Examples
 
-Each example is a complete program, and `cargo test` runs all of them. They start no CLI: what a program would write is given as text.
+`cargo test` runs each example that is a file, with a stand-in for `claude` that needs no login and answers what is shown here: `tests/stand-in/claude`. The real program prints a few more lines, such as the limits of the plan. The same in code is folded below each. It starts the real `claude`, so the tests build it and do not run it.
 
 ### Run one prompt
+
+```toml
+# ask.toml
+cli = "claude-code"
+program = "claude"
+prompt = "Which planet is the largest?"
+
+[conversation]
+instructions = "Answer in one word."
+```
+
+```console
+$ agent run ask.toml
+{"conversation":"0b0d"}
+{"text":"Jupiter."}
+{"usage":{"counts":"turn","input":12,"cached":0,"output":3,"cost":null}}
+{"ended":"done"}
+```
+
+<details>
+<summary>The same in code</summary>
+
+```rust,no_run
+use agent::{Cli, Conversation, Event, Run};
+
+fn main() -> std::io::Result<()> {
+    let run = Run {
+        cli: Cli::ClaudeCode,
+        program: "claude".into(),
+        prompt: Some("Which planet is the largest?".into()),
+        conversation: Conversation {
+            instructions: Some("Answer in one word.".into()),
+            ..Conversation::default()
+        },
+    };
+    let (_speaker, mut running) = run.start()?;
+    for event in &mut running {
+        if let Event::Text(text) = event {
+            println!("{text}");
+        }
+    }
+    assert!(running.ended()?.success());
+    Ok(())
+}
+```
+
+</details>
+
+### Chat
+
+```toml
+# chat.toml
+cli = "claude-code"
+program = "claude"
+
+[conversation]
+instructions = "Answer in one word."
+```
+
+```console
+$ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And the smallest?"}' | agent run chat.toml
+{"conversation":"0b0d"}
+{"text":"Jupiter."}
+{"usage":{"counts":"turn","input":12,"cached":0,"output":3,"cost":null}}
+{"ended":"done"}
+{"text":"Mercury."}
+{"usage":{"counts":"turn","input":12,"cached":0,"output":3,"cost":null}}
+{"ended":"done"}
+```
+
+<details>
+<summary>The same in code</summary>
+
+```rust,no_run
+use agent::{Cli, Conversation, Event, Request, Run};
+
+fn main() -> std::io::Result<()> {
+    let run = Run {
+        cli: Cli::ClaudeCode,
+        program: "claude".into(),
+        prompt: None,
+        conversation: Conversation {
+            instructions: Some("Answer in one word.".into()),
+            ..Conversation::default()
+        },
+    };
+    let (speaker, mut running) = run.start()?;
+    speaker.ask(Request::Message("Which planet is the largest?".into()));
+    speaker.ask(Request::Message("And the smallest?".into()));
+    // Letting go of the speaker ends the chat, once the program has taken
+    // both messages.
+    drop(speaker);
+    for event in &mut running {
+        if let Event::Text(text) = event {
+            println!("{text}");
+        }
+    }
+    assert!(running.ended()?.success());
+    Ok(())
+}
+```
+
+</details>
+
+### Decide what the agent may do
+
+An agent that asks, in a chat, prints a request and waits. The line that answers it carries the id of the request. Here the first line is printed by the command and the second is typed:
+
+```text
+{"permission":{"id":"p1","tool":"Bash","input":{"command":"rm -r build"}}}
+{"answer":{"request":"p1","decision":"deny"}}
+```
+
+<details>
+<summary>The same in code</summary>
+
+```rust,no_run
+use agent::{Cli, Conversation, Decision, Event, Request, Run};
+
+fn main() -> std::io::Result<()> {
+    let run = Run {
+        cli: Cli::ClaudeCode,
+        program: "claude".into(),
+        prompt: None,
+        conversation: Conversation::default(),
+    };
+    let (speaker, mut running) = run.start()?;
+    speaker.ask(Request::Message("Remove the build folder.".into()));
+    let mut speaker = Some(speaker);
+    for event in &mut running {
+        match (event, &speaker) {
+            (Event::Permission { id, .. }, Some(asking)) => {
+                let decision = Decision::Deny;
+                asking.ask(Request::Answer { request: id, decision });
+            }
+            // One turn is enough here.
+            (Event::Ended(_), _) => speaker = None,
+            (event, _) => println!("{event:?}"),
+        }
+    }
+    assert!(running.ended()?.success());
+    Ok(())
+}
+```
+
+</details>
+
+The examples that follow are for a caller that starts the program itself and uses a session to translate. Each is a complete program that `cargo test` runs. They start no CLI: what a program would write is given as text.
+
+### Translate one prompt for a program that the caller runs
 
 ```rust
 use agent::{Cli, Conversation, End, Event, Mode, Permissions, Session};
@@ -109,7 +309,7 @@ fn main() {
 }
 ```
 
-### Chat, and decide what the agent may do
+### Translate a chat for a program that the caller runs
 
 ```rust
 use agent::{Cli, Conversation, Decision, End, Event, Mode, Permissions, Session};
