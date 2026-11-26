@@ -92,8 +92,8 @@ pub enum Permissions {
     /// one-shot run.
     #[default]
     Ask,
-    /// Everything, with every guard of its CLI off. For an agent that the
-    /// caller runs inside a sandbox.
+    /// Everything, with every guard of its CLI off: the agent can then do
+    /// all that its program can.
     Everything,
 }
 

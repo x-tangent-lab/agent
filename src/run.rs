@@ -84,8 +84,7 @@ impl Speaker {
 /// program has ended. The run goes on whether its events are taken or not.
 ///
 /// Dropping it kills the program, and returns once that is done. What the
-/// program started itself is not killed: a caller that needs all of it gone
-/// runs it in a sandbox.
+/// program started itself is not killed.
 #[derive(Debug)]
 pub struct Running {
     events: Receiver<Event>,

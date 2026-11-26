@@ -74,7 +74,8 @@ The command ends with the status of the program, with 128 plus the number of the
 
 ## What it does not do
 
-- End what the program of a CLI started itself, when a run is let go of. Nor end the program when the command is killed. A caller that needs all of it gone runs the command in a sandbox.
+- End what the program of a CLI started itself, when a run is let go of: the program alone is killed.
+- End the program when the command itself is killed.
 - Limit how long a run takes.
 - Run the screen of a CLI in a terminal.
 - Keep the history of a conversation.
