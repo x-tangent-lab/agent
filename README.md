@@ -133,69 +133,30 @@ Linux 5.3 or later for a run, which watches the program through a file descripto
 
 ## Examples
 
-`cargo test` runs each example that is a file, with a stand-in for `claude` that needs no login and answers what is shown here: `tests/stand-in/claude`. The real program prints a few more lines, such as the limits of the plan. The same in code is folded below each. It starts the real `claude`, so the tests build it and do not run it.
+`cargo test` runs the first example with a stand-in for `claude` that needs no login and answers what is shown here: `tests/stand-in/claude`. The real program prints a few more lines, such as the limits of the plan. The same in code is folded below it. That code starts the real `claude`, so the tests build it and do not run it. The second example is code alone, which `cargo test` runs.
 
-### Run one prompt
+### Run one prompt, or chat
+
+One file serves both: the run is one-shot when it has a prompt, and a chat when it has none.
 
 ```toml
-# ask.toml
+# agent.toml
 cli = "claude-code"
 program = "claude"
-prompt = "Which planet is the largest?"
 
 [conversation]
 instructions = "Answer in one word."
 ```
 
+Here an operation gives the prompt. Without one, the command reads the requests of a chat on its input, one line of JSON each, and the chat ends with that input.
+
 ```console
-$ agent run ask.toml
+$ agent run agent.toml prompt="Which planet is the largest?"
 {"conversation":"0b0d"}
 {"text":"Jupiter."}
 {"usage":{"counts":"turn","input":12,"cached":0,"output":3,"cost":null}}
 {"ended":"done"}
-```
-
-<details>
-<summary>The same in code</summary>
-
-```rust,no_run
-use agent::{Cli, Conversation, Event, Run};
-
-fn main() -> std::io::Result<()> {
-    let run = Run {
-        prompt: Some("Which planet is the largest?".into()),
-        conversation: Conversation {
-            instructions: Some("Answer in one word.".into()),
-            ..Conversation::default()
-        },
-        ..Run::new(Cli::ClaudeCode, "claude")
-    };
-    let (_speaker, mut running) = run.start()?;
-    for event in &mut running {
-        if let Event::Text(text) = event {
-            println!("{text}");
-        }
-    }
-    assert!(running.ended()?.success());
-    Ok(())
-}
-```
-
-</details>
-
-### Chat
-
-```toml
-# chat.toml
-cli = "claude-code"
-program = "claude"
-
-[conversation]
-instructions = "Answer in one word."
-```
-
-```console
-$ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And the smallest?"}' | agent run chat.toml
+$ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And the smallest?"}' | agent run agent.toml
 {"conversation":"0b0d"}
 {"text":"Jupiter."}
 {"usage":{"counts":"turn","input":12,"cached":0,"output":3,"cost":null}}
@@ -205,41 +166,7 @@ $ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And th
 {"ended":"done"}
 ```
 
-<details>
-<summary>The same in code</summary>
-
-```rust,no_run
-use agent::{Cli, Conversation, Event, Request, Run};
-
-fn main() -> std::io::Result<()> {
-    let run = Run {
-        conversation: Conversation {
-            instructions: Some("Answer in one word.".into()),
-            ..Conversation::default()
-        },
-        ..Run::new(Cli::ClaudeCode, "claude")
-    };
-    let (speaker, mut running) = run.start()?;
-    speaker.ask(Request::Message("Which planet is the largest?".into()));
-    speaker.ask(Request::Message("And the smallest?".into()));
-    // Letting go of the speaker ends the chat, once the program has taken
-    // both messages.
-    drop(speaker);
-    for event in &mut running {
-        if let Event::Text(text) = event {
-            println!("{text}");
-        }
-    }
-    assert!(running.ended()?.success());
-    Ok(())
-}
-```
-
-</details>
-
-### Decide what the agent may do
-
-An agent that asks, in a chat, prints a request and waits. The line that answers it carries the id of the request. Here the first line is printed by the command and the second is typed:
+An agent that asks before it acts, in a chat, prints a request and waits. The line that answers it carries the id of the request. Here the first line is printed by the command and the second is typed:
 
 ```text
 {"permission":{"id":"p1","tool":"Bash","input":{"command":"rm -r build"}}}
@@ -253,18 +180,52 @@ An agent that asks, in a chat, prints a request and waits. The line that answers
 use agent::{Cli, Conversation, Decision, Event, Request, Run};
 
 fn main() -> std::io::Result<()> {
-    let (speaker, mut running) = Run::new(Cli::ClaudeCode, "claude").start()?;
-    speaker.ask(Request::Message("Remove the build folder.".into()));
-    let mut speaker = Some(speaker);
+    let chat = Run {
+        conversation: Conversation {
+            instructions: Some("Answer in one word.".into()),
+            ..Conversation::default()
+        },
+        ..Run::new(Cli::ClaudeCode, "claude")
+    };
+
+    // With a prompt, the run is one-shot.
+    let one_shot = Run {
+        prompt: Some("Which planet is the largest?".into()),
+        ..chat.clone()
+    };
+    let (_speaker, mut running) = one_shot.start()?;
     for event in &mut running {
-        match (event, &speaker) {
-            (Event::Permission { id, .. }, Some(asking)) => {
-                let decision = Decision::Deny;
-                asking.ask(Request::Answer { request: id, decision });
+        if let Event::Text(text) = event {
+            println!("{text}");
+        }
+    }
+    assert!(running.ended()?.success());
+
+    // Without one, it is a chat: the speaker asks for each turn.
+    let (speaker, mut running) = chat.start()?;
+    speaker.ask(Request::Message("Which planet is the largest?".into()));
+    speaker.ask(Request::Message("And the smallest?".into()));
+    let mut speaker = Some(speaker);
+    let mut turns = 0;
+    for event in &mut running {
+        match event {
+            // The caller decides what the agent may do.
+            Event::Permission { id, .. } => {
+                if let Some(speaker) = &speaker {
+                    let decision = Decision::Deny;
+                    speaker.ask(Request::Answer { request: id, decision });
+                }
             }
-            // One turn is enough here.
-            (Event::Ended(_), _) => speaker = None,
-            (event, _) => println!("{event:?}"),
+            Event::Text(text) => println!("{text}"),
+            // Letting go of the speaker ends the chat, here once both turns
+            // are over.
+            Event::Ended(_) => {
+                turns += 1;
+                if turns == 2 {
+                    speaker = None;
+                }
+            }
+            _ => {}
         }
     }
     assert!(running.ended()?.success());
@@ -274,12 +235,12 @@ fn main() -> std::io::Result<()> {
 
 </details>
 
-The examples that follow are for a caller that starts the program itself and uses a session to translate. Each is a complete program that `cargo test` runs. They start no CLI: what a program would write is given as text.
+### Translate for a program that the caller runs
 
-### Translate one prompt for a program that the caller runs
+A caller that starts the program itself uses a session to translate: the session gives the arguments and the bytes to write, and turns what the program writes into events. This starts no CLI: what a program would write is given as text. It also shows what a CLI needs around its program.
 
 ```rust
-use agent::{Cli, Conversation, End, Event, Mode, Permissions, Session};
+use agent::{Cli, Conversation, Decision, End, Event, Mode, Permissions, Session};
 
 fn main() {
     let conversation = Conversation {
@@ -289,10 +250,10 @@ fn main() {
         effort: None,
         permissions: Permissions::Ask,
     };
-    let mut session = Session::new(Cli::ClaudeCode, Mode::OneShot, &conversation);
 
-    // The caller starts `claude` with these arguments, in the folder of the
-    // conversation.
+    // One prompt for Claude Code. The caller starts `claude` with these
+    // arguments, in the folder of the conversation.
+    let mut session = Session::new(Cli::ClaudeCode, Mode::OneShot, &conversation);
     assert_eq!(
         session.arguments(),
         [
@@ -309,7 +270,6 @@ fn main() {
     let prompt = "Which planet is the largest?";
     assert_eq!(session.message(prompt), prompt.as_bytes());
     assert!(session.done_writing());
-
     // Then it passes on what the program writes, cut wherever it comes.
     let written = concat!(
         r#"{"type":"system","subtype":"init","session_id":"0b0d"}"#,
@@ -322,35 +282,23 @@ fn main() {
     let (start, end) = written.as_bytes().split_at(100);
     let mut events = session.read(start).events;
     events.extend(session.read(end).events);
-
     assert_eq!(events[0], Event::Conversation("0b0d".into()));
     assert_eq!(events[1], Event::Text("Jupiter.".into()));
     assert!(matches!(&events[2], Event::Usage(usage) if usage.input == 12 && usage.output == 3));
     assert_eq!(events[3], Event::Ended(End::Done));
-}
-```
 
-### Translate a chat for a program that the caller runs
-
-```rust
-use agent::{Cli, Conversation, Decision, End, Event, Mode, Permissions, Session};
-
-fn main() {
+    // A chat with Codex, which has no place for instructions in its
+    // arguments.
     let conversation = Conversation {
-        resume: None,
         instructions: None,
-        model: None,
-        effort: None,
-        permissions: Permissions::Ask,
+        ..conversation
     };
     let mut session = Session::new(Cli::Codex, Mode::Chat, &conversation);
     assert_eq!(session.arguments(), ["app-server"]);
-
     // Once `codex` has started, the caller writes the opening, which asks
     // Codex for a thread.
     let opening = String::from_utf8(session.opening()).unwrap();
     assert!(opening.contains(r#""method":"thread/start""#));
-
     // Codex takes no message before the thread is open: the session holds
     // this one, and gives it when Codex says the thread is open.
     assert!(session.message("Remove the build folder.").is_empty());
@@ -359,7 +307,6 @@ fn main() {
     let reply = String::from_utf8(reading.reply).unwrap();
     assert!(reply.contains(r#""method":"turn/start""#));
     assert!(reply.contains("Remove the build folder."));
-
     // The agent asks before it runs a command, and the caller decides.
     let request = concat!(
         r#"{"id":0,"method":"item/commandExecution/requestApproval","#,
@@ -374,21 +321,12 @@ fn main() {
     assert_eq!(input["command"], "rm -r build");
     let answer = session.answer(id, Decision::Deny);
     assert_eq!(answer, b"{\"id\":0,\"result\":{\"decision\":\"decline\"}}\n");
-
     // The turn ends, and the caller may send the next message.
     let end = "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"status\":\"completed\"}}}\n";
     assert_eq!(session.read(end.as_bytes()).events, [Event::Ended(End::Done)]);
-}
-```
 
-### Prepare what a program needs
-
-```rust
-use agent::Cli;
-
-fn main() {
+    // What a program needs around it, to prepare before it starts.
     let needs = Cli::ClaudeCode.needs();
-
     // What a firewall or a proxy lets through.
     assert_eq!(needs.destinations, [("api.anthropic.com", 443)]);
     // Where the login is, from the home folder of the user.
