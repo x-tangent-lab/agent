@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::json::text;
 use crate::{
-    Chat, Conversation, Counts, Decision, End, Event, Limit, Mode, Needs, Permissions, Usage, Wire,
+    Chat, Conversation, Counts, Decision, End, Event, Limit, Mode, Needs, Permissions, Usage,
 };
 
 /// What its program needs around it.
@@ -19,22 +19,23 @@ pub(crate) const NEEDS: Needs = Needs {
 };
 
 /// The arguments of a run, and how to speak with its program.
-pub(crate) fn session(mode: Mode, conversation: &Conversation) -> (Vec<String>, Wire) {
-    let wire = match mode {
-        Mode::OneShot => {
-            let read = |message: &Value, events: &mut Vec<Event>| hear(message, false, events);
-            Wire::Prompt(Box::new(read))
-        }
-        Mode::Chat => Wire::Chat(Box::new(Streaming::default())),
-    };
-    (arguments(mode, conversation), wire)
+pub(crate) fn session(
+    mode: Mode,
+    conversation: &Conversation,
+) -> (Vec<String>, Box<dyn Chat + Send>) {
+    (
+        arguments(mode, conversation),
+        Box::new(Streaming::default()),
+    )
 }
 
 fn arguments(mode: Mode, conversation: &Conversation) -> Vec<String> {
-    let mut arguments = vec!["--print", "--output-format=stream-json", "--verbose"];
-    if mode == Mode::Chat {
-        arguments.push("--input-format=stream-json");
-    }
+    let mut arguments = vec![
+        "--print",
+        "--output-format=stream-json",
+        "--verbose",
+        "--input-format=stream-json",
+    ];
     match conversation.permissions {
         Permissions::Everything => arguments.push("--dangerously-skip-permissions"),
         Permissions::Ask => arguments.push("--permission-mode=default"),
@@ -60,7 +61,7 @@ fn arguments(mode: Mode, conversation: &Conversation) -> Vec<String> {
     arguments
 }
 
-/// The chat of the print mode, when its input is streamed too.
+/// The chat of the print mode, whose input is streamed too.
 #[derive(Default)]
 struct Streaming {
     /// Each request for a permission that waits for its answer, by its

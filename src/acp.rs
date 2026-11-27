@@ -10,7 +10,7 @@ use std::mem::take;
 use serde_json::{Value, json};
 
 use crate::json::text;
-use crate::{Chat, Conversation, Counts, Decision, End, Event, Needs, Permissions, Usage, Wire};
+use crate::{Chat, Conversation, Counts, Decision, End, Event, Needs, Permissions, Usage};
 
 /// What the protocol leaves to each agent.
 pub(crate) struct Agent {
@@ -48,7 +48,7 @@ pub(crate) const NEEDS: Needs = Needs {
 /// what an agent of its own would be set to do: the instructions are the
 /// start of the first message, and what the agent may do without asking is
 /// allowed as it asks for it.
-pub(crate) fn session(conversation: &Conversation) -> (Vec<String>, Wire) {
+pub(crate) fn session(conversation: &Conversation) -> (Vec<String>, Box<dyn Chat + Send>) {
     let mut settings = Vec::new();
     if let Some(model) = &conversation.model {
         settings.push(("model", model.clone()));
@@ -68,10 +68,9 @@ pub(crate) fn session(conversation: &Conversation) -> (Vec<String>, Wire) {
     (Vec::new(), chat(conversation, agent))
 }
 
-/// How to speak with the program of an agent, for a conversation. A
-/// one-shot run goes over this protocol too, as a chat of one message.
-pub(crate) fn chat(conversation: &Conversation, agent: Agent) -> Wire {
-    let chat = Sessions {
+/// How to speak with the program of an agent, for a conversation.
+pub(crate) fn chat(conversation: &Conversation, agent: Agent) -> Box<dyn Chat + Send> {
+    Box::new(Sessions {
         open: open(conversation, agent.meta),
         settings: agent.settings,
         preface: agent.preface,
@@ -88,8 +87,7 @@ pub(crate) fn chat(conversation: &Conversation, agent: Agent) -> Wire {
         said: String::new(),
         thought: String::new(),
         tools: HashSet::new(),
-    };
-    Wire::Chat(Box::new(chat))
+    })
 }
 
 /// The id of the request that starts the exchange.

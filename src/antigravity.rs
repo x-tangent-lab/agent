@@ -4,7 +4,7 @@
 use serde_json::json;
 
 use crate::acp::{self, Agent};
-use crate::{Conversation, Needs, Permissions, Wire};
+use crate::{Chat, Conversation, Needs, Permissions};
 
 /// What its program needs around it.
 pub(crate) const NEEDS: Needs = Needs {
@@ -22,7 +22,7 @@ pub(crate) const NEEDS: Needs = Needs {
 ///
 /// A one-shot run goes over this protocol too. Antigravity has another form
 /// for one prompt, `agy --print`, which takes no instructions for the agent.
-pub(crate) fn session(conversation: &Conversation) -> (Vec<String>, Wire) {
+pub(crate) fn session(conversation: &Conversation) -> (Vec<String>, Box<dyn Chat + Send>) {
     let mut arguments = vec!["acp".to_owned()];
     let mut settings = Vec::new();
     match conversation.permissions {

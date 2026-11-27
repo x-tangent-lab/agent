@@ -176,8 +176,8 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::OneShot,
         "codex-one-shot",
         [
-            "Conversation ToolCall ToolResult Text Usage Done",
-            "Conversation Text Usage Done",
+            "Conversation Text ToolCall ToolResult Usage Limits Text Usage Limits Done",
+            "Conversation Usage Text Usage Limits Done",
         ],
     ),
     (

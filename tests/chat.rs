@@ -395,26 +395,6 @@ fn a_one_shot_run_over_a_chat_denies_what_is_asked_and_ends_its_input_with_the_t
     assert!(session.done_writing());
 }
 
-/// A program that starts when its input ends is given its prompt, and its
-/// input is closed at once.
-#[test]
-fn a_one_shot_run_of_a_prompt_ends_its_input_with_the_prompt() {
-    for cli in [Cli::ClaudeCode, Cli::Codex] {
-        let conversation = Conversation {
-            resume: None,
-            instructions: None,
-            model: None,
-            effort: None,
-            permissions: Permissions::Ask,
-        };
-        let mut session = Session::new(cli, Mode::OneShot, &conversation);
-        assert!(session.opening().is_empty());
-        assert!(!session.done_writing());
-        assert_eq!(session.message("prompt"), b"prompt");
-        assert!(session.done_writing());
-    }
-}
-
 /// Allowing a request from now on takes what each CLI offers for that, and
 /// is a plain allow where it offers nothing of the kind.
 #[test]
@@ -512,17 +492,18 @@ fn the_level_between_asking_and_everything_is_the_one_of_each_cli() {
     assert!(has(&chatting, "--permission-mode=acceptEdits"));
     assert!(has(&chatting, "--permission-prompt-tool=stdio"));
 
-    let one_shot = arguments(Cli::Codex, Mode::OneShot);
-    assert!(has(&one_shot, "--config=sandbox_mode=\"workspace-write\""));
-    let opening = messages(&Session::new(Cli::Codex, Mode::Chat, &edits).opening());
-    let thread = opening
-        .iter()
-        .find(|message| message["method"] == "thread/start");
-    let params = &thread.expect("the thread is opened")["params"];
-    assert_eq!(
-        (&params["approvalPolicy"], &params["sandbox"]),
-        (&json!("on-request"), &json!("workspace-write"))
-    );
+    let thread = |mode| {
+        let opening = messages(&Session::new(Cli::Codex, mode, &edits).opening());
+        let thread = opening
+            .into_iter()
+            .find(|message| message["method"] == "thread/start");
+        let params = &thread.expect("the thread is opened")["params"];
+        (params["approvalPolicy"].clone(), params["sandbox"].clone())
+    };
+    // Nobody answers a one-shot run, so Codex asks nothing there.
+    let writes = json!("workspace-write");
+    assert_eq!(thread(Mode::OneShot), (json!("never"), writes.clone()));
+    assert_eq!(thread(Mode::Chat), (json!("on-request"), writes));
 
     let mut session = Session::new(Cli::Antigravity, Mode::Chat, &edits);
     let opening = messages(&session.opening());

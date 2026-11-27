@@ -2,9 +2,9 @@
 """A stand-in for the program of Claude Code, for the tests and for the
 examples of the README. It needs no login and uses no token.
 
-It speaks as `claude --print` does: it reads one prompt, or the messages of a
-chat when its input is streamed, and writes JSON lines. Its instructions
-choose what it does before it reads anything:
+It speaks as `claude --print` does when its input is streamed: it reads the
+messages of a chat and writes JSON lines. Its instructions choose what it
+does before it reads anything:
 
 - `flood` writes twenty thousand texts first.
 - `deaf` does the same through a pipe that it made larger, and ends its turn
@@ -17,13 +17,13 @@ choose what it does before it reads anything:
 - `abrupt`, in a chat, takes a moment over each line of its input, and is
   gone at once when its input ends, whatever it was doing.
 
-An argument `--say=<text>` makes it say that text first, and the prompt
+An argument `--say=<text>` makes it say that text first, and the message
 `where?` makes it say its folder and the variable `STAND_IN` of its
 environment.
 
-In a chat, the message `ask` makes it ask for a permission and say the
-answer, the message `probe` makes it ask for something that nobody grants and
-say the answer, and the message `wait` makes it wait for an interrupt.
+The message `ask` makes it ask for a permission and say the answer, the
+message `probe` makes it ask for something that nobody grants and say the
+answer, and the message `wait` makes it wait for an interrupt.
 """
 
 import fcntl
@@ -58,7 +58,7 @@ def finish(failed=False):
 
 
 def answer(text):
-    """What it says to a prompt or a message that asks for nothing else."""
+    """What it says to a message that asks for nothing else."""
     if text == "where?":
         return f"{os.getcwd()} {os.environ.get('STAND_IN')}"
     return ANSWERS.get(text, f"heard {text.split(' ')[0]} of {len(text)}")
@@ -140,8 +140,4 @@ elif behaviour == "exit":
 elif behaviour == "killed":
     os.kill(os.getpid(), signal.SIGTERM)
 
-if "--input-format=stream-json" in sys.argv:
-    chat(abruptly() if behaviour == "abrupt" else iter(sys.stdin.readline, ""))
-else:
-    say(answer(sys.stdin.read()))
-    finish()
+chat(abruptly() if behaviour == "abrupt" else iter(sys.stdin.readline, ""))

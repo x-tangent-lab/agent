@@ -238,7 +238,7 @@ pub struct Reading {
 pub struct Session {
     arguments: Vec<String>,
     mode: Mode,
-    wire: Wire,
+    chat: Box<dyn Chat + Send>,
     /// Whether the caller has nothing more to write in a one-shot run.
     done_writing: bool,
     /// The start of a line whose end has not come yet.
@@ -247,21 +247,9 @@ pub struct Session {
     conversation: Option<String>,
 }
 
-/// How a session speaks with its program.
-pub(crate) enum Wire {
-    /// The program takes one prompt as plain text, and starts once its
-    /// input has ended. This reads each message it writes.
-    Prompt(Reader),
-    /// The program takes messages and asks for permissions. A one-shot run
-    /// over it is a chat of one message that nobody answers.
-    Chat(Box<dyn Chat + Send>),
-}
-
-/// Reads one message of a program: the events it stands for.
-pub(crate) type Reader = Box<dyn FnMut(&Value, &mut Vec<Event>) + Send>;
-
-/// The chat protocol of one CLI. Its messages are JSON values, one per
-/// line.
+/// The chat protocol of one CLI, in which the program takes messages and
+/// asks for permissions. Its messages are JSON values, one per line. A
+/// one-shot run is a chat of one message that nobody answers.
 pub(crate) trait Chat {
     /// The messages a program needs before the first message of the caller.
     fn opening(&mut self) -> Vec<Value>;
@@ -281,7 +269,7 @@ pub(crate) trait Chat {
 impl Session {
     /// Prepares a run. Nothing has happened yet.
     pub fn new(cli: Cli, mode: Mode, conversation: &Conversation) -> Session {
-        let (arguments, wire) = match cli {
+        let (arguments, chat) = match cli {
             Cli::ClaudeCode => claude::session(mode, conversation),
             Cli::Codex => codex::session(mode, conversation),
             Cli::Antigravity => antigravity::session(conversation),
@@ -290,7 +278,7 @@ impl Session {
         Session {
             arguments,
             mode,
-            wire,
+            chat,
             done_writing: false,
             unread: Vec::new(),
             conversation: None,
@@ -305,32 +293,21 @@ impl Session {
 
     /// What to write once the program has started.
     pub fn opening(&mut self) -> Vec<u8> {
-        match &mut self.wire {
-            Wire::Prompt(_) => Vec::new(),
-            Wire::Chat(chat) => lines(&chat.opening()),
-        }
+        lines(&self.chat.opening())
     }
 
     /// What to write to send a message to the agent. A one-shot run takes
     /// one message, its prompt.
     pub fn message(&mut self, text: &str) -> Vec<u8> {
-        match &mut self.wire {
-            Wire::Prompt(_) => {
-                self.done_writing = true;
-                text.as_bytes().to_vec()
-            }
-            Wire::Chat(chat) => lines(&chat.message(text)),
-        }
+        lines(&self.chat.message(text))
     }
 
     /// Whether the caller of a one-shot run has nothing more to write, and
-    /// closes the program's input: the program then ends by itself, when
-    /// its turn is over.
+    /// closes the program's input: the program then ends by itself. This
+    /// comes once the turn has ended.
     ///
-    /// This comes once the prompt is given for a program that waits for the
-    /// end of its input to start, and once the turn has ended for one that
-    /// waits for more. It never comes in a chat, which the caller ends when
-    /// it wants, by closing the program's input.
+    /// It never comes in a chat, which the caller ends when it wants, by
+    /// closing the program's input.
     pub fn done_writing(&self) -> bool {
         self.done_writing
     }
@@ -339,9 +316,9 @@ impl Session {
     /// [`Event::Permission`] carried. It is nothing when no request with
     /// this id waits for an answer.
     pub fn answer(&mut self, request: &str, decision: Decision) -> Vec<u8> {
-        match (&mut self.wire, self.mode) {
-            (Wire::Chat(chat), Mode::Chat) => lines(&chat.answer(request, decision)),
-            _ => Vec::new(),
+        match self.mode {
+            Mode::Chat => lines(&self.chat.answer(request, decision)),
+            Mode::OneShot => Vec::new(),
         }
     }
 
@@ -349,10 +326,7 @@ impl Session {
     /// holds until the program can take it, or a turn that has not ended.
     /// A program whose input is closed meanwhile may drop that work.
     pub fn busy(&self) -> bool {
-        match &self.wire {
-            Wire::Prompt(_) => false,
-            Wire::Chat(chat) => chat.busy(),
-        }
+        self.chat.busy()
     }
 
     /// What to write to stop the turn. The turn then ends as
@@ -361,9 +335,9 @@ impl Session {
     /// It is nothing in a one-shot run, which stops when the caller ends
     /// its program.
     pub fn interrupt(&mut self) -> Vec<u8> {
-        match (&mut self.wire, self.mode) {
-            (Wire::Chat(chat), Mode::Chat) => lines(&chat.interrupt()),
-            _ => Vec::new(),
+        match self.mode {
+            Mode::Chat => lines(&self.chat.interrupt()),
+            Mode::OneShot => Vec::new(),
         }
     }
 
@@ -385,21 +359,20 @@ impl Session {
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            match (serde_json::from_slice::<Value>(line), &mut self.wire) {
-                (Ok(message), Wire::Prompt(read)) => read(&message, &mut events),
-                (Ok(message), Wire::Chat(chat)) => chat.read(&message, &mut events, &mut replies),
-                (Err(_), _) => {
+            match serde_json::from_slice::<Value>(line) {
+                Ok(message) => self.chat.read(&message, &mut events, &mut replies),
+                Err(_) => {
                     let line = String::from_utf8_lossy(line).into_owned();
                     events.push(Event::Other(Value::String(line)));
                 }
             }
         }
         self.unread.drain(..start);
-        if let (Wire::Chat(chat), Mode::OneShot) = (&mut self.wire, self.mode) {
+        if self.mode == Mode::OneShot {
             events.retain(|event| match event {
                 // Nobody answers a one-shot run.
                 Event::Permission { id, .. } => {
-                    replies.extend(chat.answer(id, Decision::Deny));
+                    replies.extend(self.chat.answer(id, Decision::Deny));
                     false
                 }
                 Event::Ended(_) => {
