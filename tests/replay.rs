@@ -186,7 +186,7 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         "antigravity-chat",
         [
             "Conversation ToolCall Permission ToolResult Text Usage Done \
-             ToolCall Permission ToolResult Usage Done Interrupted",
+             ToolCall Permission ToolResult Usage Done Text Usage Interrupted",
             "Conversation Text Usage Done",
         ],
     ),
