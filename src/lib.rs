@@ -194,8 +194,6 @@ pub struct Usage {
     pub cached: u64,
     /// The tokens it wrote, its reasoning included.
     pub output: u64,
-    /// What they cost in US dollars, when the CLI says it.
-    pub cost: Option<f64>,
 }
 
 /// What a [`Usage`] counts. Each CLI reports one of the two.

@@ -143,6 +143,5 @@ fn usage(counts: &Value) -> Event {
         input: count(["inputTokens", "input_tokens"]),
         cached: count(["cachedInputTokens", "cached_input_tokens"]),
         output: count(["outputTokens", "output_tokens"]),
-        cost: None,
     })
 }

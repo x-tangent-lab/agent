@@ -248,22 +248,11 @@ fn output(content: &Value) -> String {
 fn usage(result: &Value) -> Usage {
     let count = |field: &str| result["usage"][field].as_u64().unwrap_or(0);
     let cached = count("cache_read_input_tokens");
-    // `total_cost_usd` counts earlier turns as well, so the cost of this
-    // turn is the sum over the models it used.
-    let cost = result["model_usage_since_last_result"]
-        .as_object()
-        .map(|models| {
-            let costs = models
-                .values()
-                .filter_map(|model| model["costUSD"].as_f64());
-            costs.sum::<f64>()
-        });
     Usage {
         counts: Counts::Turn,
         input: count("input_tokens") + count("cache_creation_input_tokens") + cached,
         cached,
         output: count("output_tokens"),
-        cost,
     }
 }
 

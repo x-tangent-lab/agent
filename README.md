@@ -82,7 +82,7 @@ It prints each event as one line of JSON:
 | `{"tool-call":{"id":"t1","name":"Bash","input":{…}}}` | The agent starts to use a tool. |
 | `{"tool-result":{"id":"t1","output":"…","failed":false}}` | The use of that tool ended. |
 | `{"permission":{"id":"p1","tool":"Bash","input":{…}}}` | The agent asks whether it may do something, and waits. |
-| `{"usage":{"counts":"turn","input":12,"cached":0,"output":3,"cost":null}}` | The tokens that were used, by the turn or by the whole `conversation`. |
+| `{"usage":{"counts":"turn","input":12,"cached":0,"output":3}}` | The tokens that were used, by the turn or by the whole `conversation`. |
 | `{"limits":[{"window_minutes":300,"used":0.4,"resets_at":1790000000}]}` | How much of the account's plan is used. |
 | `{"ended":"done"}` | The turn is over. It is `"interrupted"` after an interrupt, and `{"failed":"…"}` with the reason when it failed. |
 | `{"other":…}` | A message that has no meaning in these terms, as the program wrote it. |
@@ -106,7 +106,7 @@ The command ends with the status of the program, with 128 plus the number of the
 - Run the screen of a CLI in a terminal.
 - Know what an agent needs around it when it is known by its protocol alone: the destinations it must reach, where its login is, and what keeps it from updating itself.
 - Keep the history of a conversation, or list, move or remove the conversations that a CLI keeps. It says which folder holds them, and they are the CLI's: how it lays them out there is not part of what it documents.
-- Make the CLIs count tokens the same way. Claude Code and Antigravity count each turn, and Codex counts the whole conversation so far: each count says which of the two it is. Only Claude Code gives a cost.
+- Make the CLIs count tokens the same way. Claude Code and Antigravity count each turn, and Codex counts the whole conversation so far: each count says which of the two it is.
 
 ## What it must not know
 
@@ -154,15 +154,15 @@ Here an operation gives the prompt. Without one, the command reads the requests 
 $ agent run agent.toml prompt="Which planet is the largest?"
 {"conversation":"0b0d"}
 {"text":"Jupiter."}
-{"usage":{"counts":"turn","input":12,"cached":0,"output":3,"cost":null}}
+{"usage":{"counts":"turn","input":12,"cached":0,"output":3}}
 {"ended":"done"}
 $ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And the smallest?"}' | agent run agent.toml
 {"conversation":"0b0d"}
 {"text":"Jupiter."}
-{"usage":{"counts":"turn","input":12,"cached":0,"output":3,"cost":null}}
+{"usage":{"counts":"turn","input":12,"cached":0,"output":3}}
 {"ended":"done"}
 {"text":"Mercury."}
-{"usage":{"counts":"turn","input":12,"cached":0,"output":3,"cost":null}}
+{"usage":{"counts":"turn","input":12,"cached":0,"output":3}}
 {"ended":"done"}
 ```
 

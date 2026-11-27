@@ -58,7 +58,7 @@ fn a_chat_reads_requests_and_prints_events_line_by_line_until_its_input_ends() {
     let mut input = command.stdin.take().unwrap();
     let mut lines = BufReader::new(command.stdout.take().unwrap()).lines();
     let mut line = || lines.next().expect("a line").unwrap();
-    let usage = r#"{"usage":{"counts":"turn","input":12,"cached":0,"output":3,"cost":null}}"#;
+    let usage = r#"{"usage":{"counts":"turn","input":12,"cached":0,"output":3}}"#;
 
     writeln!(input, "nonsense\n\n{{\"message\":\"ask\"}}").unwrap();
     assert_eq!(line(), r#"{"conversation":"0b0d"}"#);
