@@ -50,7 +50,10 @@ pub enum Covers {
     /// Running a command that starts with these words. A command is covered
     /// by its words only when it is plain: words alone, with nothing that a
     /// shell reads as an operator, a redirection or an expansion. A command
-    /// that is not plain is covered only by a rule that has no words.
+    /// that is not plain is covered only by a rule that has no words, and is
+    /// asked at least when a rule with words denies or asks: it may run
+    /// those words. A rule covers a command that runs another, such as
+    /// `env` or `xargs`, by the words of the one that runs.
     Command(Option<Vec<String>>),
     /// Fetching from this domain, or from one of its subdomains.
     Fetch(Option<String>),
@@ -159,16 +162,21 @@ impl Permissions {
                 });
                 written.max()
             }
-            Action::Command(line) => {
-                let words = plain(line);
-                ruled(&|covers| match covers {
+            Action::Command(line) => match plain(line) {
+                Some(words) => ruled(&|covers| match covers {
                     Covers::Command(None) => true,
-                    Covers::Command(Some(first)) => {
-                        words.as_ref().is_some_and(|words| words.starts_with(first))
-                    }
+                    Covers::Command(Some(first)) => words.starts_with(first),
                     _ => false,
-                })
-            }
+                }),
+                None => {
+                    let wary = rules.iter().any(|rule| {
+                        rule.decision != Ruling::Allow
+                            && matches!(rule.covers, Covers::Command(Some(_)))
+                    });
+                    let covered = ruled(&|covers| matches!(covers, Covers::Command(None)));
+                    covered.max(wary.then_some(Ruling::Ask))
+                }
+            },
             Action::Fetch(url) => {
                 let host = host(url);
                 ruled(&|covers| match covers {
@@ -276,8 +284,15 @@ pub(crate) fn plain(line: &str) -> Option<Vec<String>> {
     (!words.is_empty()).then_some(words)
 }
 
-/// The host that a URL names, in lower case.
+/// The host that a URL names, in lower case. `None` for a URL that holds
+/// what programs read in different ways, such as a backslash, which some
+/// read as a slash.
 fn host(url: &str) -> Option<String> {
+    let odd =
+        |character: char| character == '\\' || character.is_whitespace() || character.is_control();
+    if url.chars().any(odd) {
+        return None;
+    }
     let (_, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
     let host = authority.rsplit('@').next()?;

@@ -161,6 +161,25 @@ fn a_command_is_covered_by_its_first_words_only_when_it_is_plain() {
         .map(|line| (run(line), Ruling::Allow))
         .collect();
     decided(&all, false, &every);
+
+    // Beside a rule that denies or asks for some words, a command that is
+    // not plain is asked: it may run those words.
+    let wary = [
+        rule(Covers::Command(None), Ruling::Allow),
+        rule(Covers::Command(words("rm")), Ruling::Deny),
+    ];
+    let actions = [
+        (run("ls -l"), Ruling::Allow),
+        (run("rm -r build"), Ruling::Deny),
+        (run("true && rm -r build"), Ruling::Ask),
+        (run("ls | wc -l"), Ruling::Ask),
+    ];
+    decided(&wary, false, &actions);
+    let closed = [
+        rule(Covers::Command(None), Ruling::Deny),
+        rule(Covers::Command(words("rm")), Ruling::Ask),
+    ];
+    decided(&closed, false, &[(run("ls | wc -l"), Ruling::Deny)]);
 }
 
 #[test]
@@ -184,6 +203,11 @@ fn a_domain_covers_itself_and_its_subdomains_and_nothing_else() {
             (fetch("https://example.org.evil.net/"), Ruling::Ask),
             (fetch("https://evil.net/?example.org"), Ruling::Ask),
             (fetch("https://example.org@evil.net/"), Ruling::Ask),
+            // What programs read in different ways is asked.
+            (fetch("https://evil.net\\@example.org/"), Ruling::Ask),
+            (fetch("https://example.org\\.evil.net/"), Ruling::Ask),
+            (fetch("https://evil.net example.org/"), Ruling::Ask),
+            (fetch("https://example.org/\n"), Ruling::Ask),
             (fetch("example.org"), Ruling::Ask),
             (fetch(""), Ruling::Ask),
         ],
