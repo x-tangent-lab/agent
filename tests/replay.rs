@@ -8,10 +8,26 @@
 use std::fs;
 use std::path::Path;
 
-use agent::{Cli, Conversation, Decision, End, Event, Mode, Permissions, Session};
+use agent::{
+    Cli, Conversation, Covers, Decision, End, Event, Mode, Permissions, Rule, Ruling, Session,
+};
 
-/// What the conversations of the recordings were opened with.
-fn conversation(resume: Option<&str>, model: &str) -> Conversation {
+/// The folder that the recordings name, in place of the one of each check.
+const FOLDER: &str = "/work";
+
+/// What the conversations of the recordings were opened with: the agent may
+/// read the files of its folder, and run commands in a one-shot run.
+fn conversation(resume: Option<&str>, model: &str, mode: Mode) -> Conversation {
+    let mut rules = vec![Rule {
+        covers: Covers::Read(Some(".".into())),
+        decision: Ruling::Allow,
+    }];
+    if mode == Mode::OneShot {
+        rules.push(Rule {
+            covers: Covers::Command(None),
+            decision: Ruling::Allow,
+        });
+    }
     Conversation {
         resume: resume.map(str::to_owned),
         instructions: Some(
@@ -21,7 +37,10 @@ fn conversation(resume: Option<&str>, model: &str) -> Conversation {
         ),
         model: Some(model.to_owned()),
         effort: Some("low".to_owned()),
-        permissions: Permissions::Ask,
+        permissions: Permissions::Restricted {
+            rules,
+            search: false,
+        },
     }
 }
 
@@ -50,7 +69,7 @@ fn replay(
     piece: usize,
     interrupt_at: Option<usize>,
 ) -> Replayed {
-    let mut session = Session::new(cli, mode, conversation);
+    let mut session = Session::new(cli, mode, conversation, Path::new(FOLDER));
     let mut replayed = Replayed {
         events: Vec::new(),
         written: Vec::new(),
@@ -77,6 +96,7 @@ fn replay(
             ("! ", ["opening"]) => session.opening(),
             ("! ", ["message", ..]) => session.message(rest.split_once(' ').unwrap().1),
             ("! ", ["answer", "Allow", id]) => session.answer(id, Decision::Allow),
+            ("! ", ["answer", "AllowAlways", id]) => session.answer(id, Decision::AllowAlways),
             ("! ", ["answer", "Deny", id]) => session.answer(id, Decision::Deny),
             ("! ", ["interrupt"]) if interrupt_at.is_some() => Vec::new(),
             ("! ", ["interrupt"]) => session.interrupt(),
@@ -145,7 +165,7 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         [
             "Conversation ToolCall Permission Limits ToolResult Text Usage Done \
              ToolCall Permission ToolResult Text Usage Done \
-             ToolCall ToolResult Usage Interrupted",
+             Text Usage Interrupted",
             "Conversation Text Limits Usage Done",
         ],
     ),
@@ -207,7 +227,7 @@ fn a_recorded_exchange_replays_as_it_went() {
             .zip(events)
         {
             let lines = recorded(name);
-            let conversation = conversation(id.as_deref(), model);
+            let conversation = conversation(id.as_deref(), model, mode);
             let whole = replay(&lines, cli, mode, &conversation, usize::MAX, None);
 
             let expected: Vec<&str> = lines
@@ -244,7 +264,7 @@ fn a_recorded_exchange_replays_as_it_went() {
 #[test]
 fn an_interrupt_at_any_point_of_a_codex_chat_stops_the_turn_of_that_point() {
     let lines = recorded("codex-chat");
-    let conversation = conversation(None, "gpt-5.6-luna");
+    let conversation = conversation(None, "gpt-5.6-luna", Mode::Chat);
     // The turn that runs before each line, and how many are on their way.
     let (mut running, mut coming) = (None::<String>, 0u32);
     for at in 0..lines.len() {

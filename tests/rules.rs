@@ -1,0 +1,252 @@
+//! What the rules decide for an action: the matching of paths, commands,
+//! domains and MCP tools, and the strictest rule winning whatever the
+//! order of the rules.
+
+use std::path::Path;
+
+use agent::{Action, Covers, Permissions, Rule, Ruling};
+
+const FOLDER: &str = "/work";
+
+fn rule(covers: Covers, decision: Ruling) -> Rule {
+    Rule { covers, decision }
+}
+
+fn words(command: &str) -> Option<Vec<String>> {
+    Some(command.split(' ').map(String::from).collect())
+}
+
+/// What these rules decide for each action, in each order of the rules.
+fn decided(rules: &[Rule], search: bool, actions: &[(Action, Ruling)]) {
+    let mut orders = vec![rules.to_vec()];
+    orders.push(rules.iter().rev().cloned().collect());
+    for turned in 1..rules.len() {
+        let mut order = rules.to_vec();
+        order.rotate_left(turned);
+        orders.push(order);
+    }
+    for rules in orders {
+        let permissions = Permissions::Restricted {
+            rules: rules.clone(),
+            search,
+        };
+        for (action, expected) in actions {
+            let ruling = permissions.decide(action, Path::new(FOLDER));
+            assert_eq!(ruling, *expected, "{action:?} under {rules:?}");
+        }
+    }
+}
+
+#[test]
+fn a_path_covers_what_it_names_and_what_lies_in_it_by_whole_names() {
+    let rules = [
+        rule(Covers::Read(Some(".".into())), Ruling::Allow),
+        rule(Covers::Read(Some("secrets".into())), Ruling::Deny),
+        rule(Covers::Read(Some("/etc/hosts".into())), Ruling::Allow),
+        rule(Covers::Write(Some("src".into())), Ruling::Allow),
+        rule(Covers::Write(Some("src/generated".into())), Ruling::Ask),
+    ];
+    let read = |path: &str| Action::Read(path.into());
+    let write = |paths: &[&str]| Action::Write(paths.iter().map(Into::into).collect());
+    decided(
+        &rules,
+        false,
+        &[
+            (read("/work/notes.md"), Ruling::Allow),
+            (read("notes.md"), Ruling::Allow),
+            (read("/work/secrets"), Ruling::Deny),
+            (read("/work/secrets/key"), Ruling::Deny),
+            (read("/work/./secrets/../secrets/key"), Ruling::Deny),
+            // A name that only starts like the one of a rule is not in it.
+            (read("/work/secrets-public"), Ruling::Allow),
+            (read("/workshop/notes.md"), Ruling::Ask),
+            (read("/work/../etc/passwd"), Ruling::Ask),
+            (read("/etc/hosts"), Ruling::Allow),
+            (read("/etc/hosts.allow"), Ruling::Ask),
+            // Reading does not allow writing.
+            (write(&["/work/notes.md"]), Ruling::Ask),
+            (write(&["/work/src/main.rs"]), Ruling::Allow),
+            (write(&["/work/src/generated/a.rs"]), Ruling::Ask),
+            // A write is allowed only when all its files are.
+            (write(&["src/a.rs", "src/b.rs"]), Ruling::Allow),
+            (write(&["src/a.rs", "/tmp/b.rs"]), Ruling::Ask),
+            (write(&[]), Ruling::Ask),
+        ],
+    );
+}
+
+#[test]
+fn looking_through_a_folder_counts_what_is_denied_or_asked_in_it() {
+    let rules = [
+        rule(Covers::Read(Some(".".into())), Ruling::Allow),
+        rule(Covers::Read(Some("secrets".into())), Ruling::Deny),
+        rule(Covers::Read(Some("docs/drafts".into())), Ruling::Ask),
+        rule(Covers::Read(Some("/opt/tools".into())), Ruling::Allow),
+    ];
+    let look = |path: &str| Action::Look(path.into());
+    decided(
+        &rules,
+        false,
+        &[
+            (look("/work"), Ruling::Deny),
+            (look("/work/src"), Ruling::Allow),
+            (look("/work/docs"), Ruling::Ask),
+            (look("/work/secrets/old"), Ruling::Deny),
+            // An allowed folder in it does not allow the one above.
+            (look("/opt"), Ruling::Ask),
+            (look("/opt/tools"), Ruling::Allow),
+        ],
+    );
+}
+
+#[test]
+fn a_command_is_covered_by_its_first_words_only_when_it_is_plain() {
+    let rules = [
+        rule(Covers::Command(words("git status")), Ruling::Allow),
+        rule(Covers::Command(words("git")), Ruling::Ask),
+        rule(Covers::Command(words("rm")), Ruling::Deny),
+        rule(Covers::Command(words("cargo test")), Ruling::Allow),
+    ];
+    let run = |line: &str| Action::Command(line.into());
+    let plain = [
+        ("cargo test", Ruling::Allow),
+        ("cargo test --package agent", Ruling::Allow),
+        ("cargo  test\t-q", Ruling::Allow),
+        ("'cargo' \"test\"", Ruling::Allow),
+        ("cargo test 'a b' \"c d\"", Ruling::Allow),
+        ("car\\go test", Ruling::Allow),
+        ("cargo testing", Ruling::Ask),
+        ("cargo", Ruling::Ask),
+        // Both rules of git cover it: the strictest decides.
+        ("git status", Ruling::Ask),
+        ("git log", Ruling::Ask),
+        ("rm -r build", Ruling::Deny),
+        ("ls", Ruling::Ask),
+    ];
+    // Lines that a shell reads as more than words: no rule with words
+    // covers them, so they are asked, whatever their first words.
+    let more = [
+        "cargo test && rm -r build",
+        "cargo test; rm -r build",
+        "cargo test | tee out",
+        "cargo test > out",
+        "cargo test < in",
+        "cargo test $(rm -r build)",
+        "cargo test `rm -r build`",
+        "cargo test \"$HOME\"",
+        "cargo test \"`id`\"",
+        "cargo test $HOME",
+        "cargo test ~",
+        "cargo test *",
+        "cargo test {a,b}",
+        "cargo test # comment",
+        "cargo test &",
+        "cargo test\nrm -r build",
+        "cargo test \\\nrm",
+        "RUSTFLAGS=x cargo test",
+        "cargo test 'unclosed",
+        "cargo test \"unclosed",
+        "",
+        "   ",
+    ];
+    let mut actions: Vec<(Action, Ruling)> = (plain.iter())
+        .map(|(line, ruling)| (run(line), *ruling))
+        .collect();
+    actions.extend(more.iter().map(|line| (run(line), Ruling::Ask)));
+    decided(&rules, false, &actions);
+
+    // A rule that has no words covers every command, plain or not.
+    let all = [rule(Covers::Command(None), Ruling::Allow)];
+    let every: Vec<(Action, Ruling)> = (more.iter().chain(plain.iter().map(|(line, _)| line)))
+        .map(|line| (run(line), Ruling::Allow))
+        .collect();
+    decided(&all, false, &every);
+}
+
+#[test]
+fn a_domain_covers_itself_and_its_subdomains_and_nothing_else() {
+    let rules = [
+        rule(Covers::Fetch(Some("example.org".into())), Ruling::Allow),
+        rule(Covers::Fetch(Some("ads.example.org".into())), Ruling::Deny),
+    ];
+    let fetch = |url: &str| Action::Fetch(url.into());
+    decided(
+        &rules,
+        false,
+        &[
+            (fetch("https://example.org/page"), Ruling::Allow),
+            (fetch("https://EXAMPLE.org"), Ruling::Allow),
+            (fetch("http://docs.example.org:8080/a?b#c"), Ruling::Allow),
+            (fetch("https://user@example.org/"), Ruling::Allow),
+            (fetch("https://ads.example.org/x"), Ruling::Deny),
+            (fetch("https://deep.ads.example.org/x"), Ruling::Deny),
+            (fetch("https://badexample.org/"), Ruling::Ask),
+            (fetch("https://example.org.evil.net/"), Ruling::Ask),
+            (fetch("https://evil.net/?example.org"), Ruling::Ask),
+            (fetch("https://example.org@evil.net/"), Ruling::Ask),
+            (fetch("example.org"), Ruling::Ask),
+            (fetch(""), Ruling::Ask),
+        ],
+    );
+}
+
+#[test]
+fn an_mcp_rule_covers_a_server_or_one_tool_of_it() {
+    let rules = [
+        rule(
+            Covers::Mcp {
+                server: Some("docs".into()),
+                tool: None,
+            },
+            Ruling::Allow,
+        ),
+        rule(
+            Covers::Mcp {
+                server: Some("docs".into()),
+                tool: Some("delete".into()),
+            },
+            Ruling::Deny,
+        ),
+    ];
+    let mcp = |server: &str, tool: &str| Action::Mcp {
+        server: server.into(),
+        tool: tool.into(),
+    };
+    decided(
+        &rules,
+        false,
+        &[
+            (mcp("docs", "search"), Ruling::Allow),
+            (mcp("docs", "delete"), Ruling::Deny),
+            (mcp("mail", "search"), Ruling::Ask),
+        ],
+    );
+}
+
+#[test]
+fn what_no_rule_covers_is_asked_and_a_search_is_allowed_or_denied() {
+    let actions = |search: Ruling| {
+        vec![
+            (Action::Read("/work/a".into()), Ruling::Ask),
+            (Action::Look("/work".into()), Ruling::Ask),
+            (Action::Write(vec!["/work/a".into()]), Ruling::Ask),
+            (Action::Command("ls".into()), Ruling::Ask),
+            (Action::Fetch("https://example.org".into()), Ruling::Ask),
+            (
+                Action::Mcp {
+                    server: "docs".into(),
+                    tool: "search".into(),
+                },
+                Ruling::Ask,
+            ),
+            (Action::Other("generate_image".into()), Ruling::Ask),
+            (Action::Search("plover".into()), search),
+        ]
+    };
+    decided(&[], false, &actions(Ruling::Deny));
+    decided(&[], true, &actions(Ruling::Allow));
+    for (action, _) in actions(Ruling::Allow) {
+        let ruling = Permissions::Everything.decide(&action, Path::new(FOLDER));
+        assert_eq!(ruling, Ruling::Allow, "{action:?}");
+    }
+}

@@ -7,10 +7,15 @@ mod codex;
 mod json;
 #[cfg(feature = "serde")]
 mod read;
+mod rules;
 mod run;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+pub use crate::rules::{Action, Covers, Permissions, Rule, Ruling};
 pub use crate::run::{Request, Run, Running, Speaker};
 
 /// The CLI of a coding agent.
@@ -66,10 +71,10 @@ pub struct Needs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// One prompt and one turn: the program reads the prompt and works.
-    /// Nobody answers it, so it goes without what it would ask for.
+    /// Nobody answers it, so what the rules ask for is denied.
     OneShot,
-    /// As many turns as the caller sends messages. The program asks the
-    /// caller for the permissions it needs, and a turn can be interrupted.
+    /// As many turns as the caller sends messages. The caller is asked what
+    /// the rules ask for, and a turn can be interrupted.
     Chat,
 }
 
@@ -93,37 +98,16 @@ pub struct Conversation {
     pub permissions: Permissions,
 }
 
-/// What the agent may do without asking.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
-pub enum Permissions {
-    /// What the rules of its CLI allow, which is little more than reading.
-    /// For the rest it asks the caller in a chat, and goes without in a
-    /// one-shot run.
-    #[default]
-    Ask,
-    /// To change the files of its folder besides. For the rest it asks, as
-    /// with [`Permissions::Ask`]. Each CLI has a setting between asking and
-    /// everything, and draws this line where that setting draws it.
-    Edits,
-    /// Everything, with every guard of its CLI off: the agent can then do
-    /// all that its program can.
-    Everything,
-}
-
 /// The caller's answer to a request for a permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Decision {
     Allow,
-    /// Allow, and do not ask again for what is like it for as long as the
-    /// program runs, as far as its CLI offers that for this request. Where
-    /// it offers nothing of the kind, this is [`Decision::Allow`].
-    ///
-    /// Nothing of it outlasts the program: what a CLI offers to keep in
-    /// its settings is not taken.
+    /// Allow, and allow the same action from now on, for as long as the
+    /// session lasts, without asking. An action that does not name what it
+    /// acts on, such as the use of a tool of the CLI's own, is allowed this
+    /// once.
     AllowAlways,
     Deny,
 }
@@ -154,10 +138,12 @@ pub enum Event {
         output: String,
         failed: bool,
     },
-    /// The agent asks whether it may do something, and waits for
-    /// [`Session::answer`] with this id.
+    /// The agent asks whether it may do something that the rules ask for,
+    /// and waits for [`Session::answer`] with this id. The tool and its
+    /// input are the ones of its CLI, to show.
     Permission {
         id: String,
+        action: Action,
         tool: String,
         input: Value,
     },
@@ -237,8 +223,18 @@ pub struct Reading {
 /// standard output to [`Session::read`].
 pub struct Session {
     arguments: Vec<String>,
+    /// The files to write in the home folder of the program.
+    files: Vec<(PathBuf, Vec<u8>)>,
     mode: Mode,
     chat: Box<dyn Chat + Send>,
+    permissions: Permissions,
+    /// The folder of the conversation, where the paths of the rules start.
+    folder: PathBuf,
+    /// The actions that the caller allowed from now on.
+    allowed: Vec<Action>,
+    /// The action of each request that waits for the caller's answer, by
+    /// its id.
+    asked: HashMap<String, Action>,
     /// Whether the caller has nothing more to write in a one-shot run.
     done_writing: bool,
     /// The start of a line whose end has not come yet.
@@ -247,16 +243,30 @@ pub struct Session {
     conversation: Option<String>,
 }
 
+/// What the program of a CLI is started with, and how to speak with it.
+pub(crate) struct Setup {
+    pub arguments: Vec<String>,
+    /// The files to write in its home folder, each at its path from there.
+    pub files: Vec<(PathBuf, Vec<u8>)>,
+    pub chat: Box<dyn Chat + Send>,
+}
+
 /// The chat protocol of one CLI, in which the program takes messages and
 /// asks for permissions. Its messages are JSON values, one per line. A
 /// one-shot run is a chat of one message that nobody answers.
+///
+/// The program is set to ask before everything it does. A request becomes
+/// an [`Event::Permission`] that names its action, but for the CLI's tools
+/// that act on nothing outside the conversation, which the chat allows by
+/// itself.
 pub(crate) trait Chat {
     /// The messages a program needs before the first message of the caller.
     fn opening(&mut self) -> Vec<Value>;
     /// The messages that send a message of the caller.
     fn message(&mut self, text: &str) -> Vec<Value>;
-    /// The messages that answer a request for a permission.
-    fn answer(&mut self, request: &str, decision: Decision) -> Vec<Value>;
+    /// The messages that answer a request for a permission: they allow it,
+    /// or deny it.
+    fn answer(&mut self, request: &str, allow: bool) -> Vec<Value>;
     /// The messages that stop the turn.
     fn interrupt(&mut self) -> Vec<Value>;
     /// Whether a message waits to be sent, or a turn is not over.
@@ -267,18 +277,25 @@ pub(crate) trait Chat {
 }
 
 impl Session {
-    /// Prepares a run. Nothing has happened yet.
-    pub fn new(cli: Cli, mode: Mode, conversation: &Conversation) -> Session {
-        let (arguments, chat) = match cli {
-            Cli::ClaudeCode => claude::session(mode, conversation),
-            Cli::Codex => codex::session(mode, conversation),
+    /// Prepares a run of a conversation that takes place in this folder,
+    /// from the root: the program is started there, and the paths of the
+    /// rules start there. Nothing has happened yet.
+    pub fn new(cli: Cli, mode: Mode, conversation: &Conversation, folder: &Path) -> Session {
+        let setup = match cli {
+            Cli::ClaudeCode => claude::session(conversation),
+            Cli::Codex => codex::session(conversation),
             Cli::Antigravity => antigravity::session(conversation),
             Cli::Acp => acp::session(conversation),
         };
         Session {
-            arguments,
+            arguments: setup.arguments,
+            files: setup.files,
             mode,
-            chat,
+            chat: setup.chat,
+            permissions: conversation.permissions.clone(),
+            folder: folder.to_owned(),
+            allowed: Vec::new(),
+            asked: HashMap::new(),
             done_writing: false,
             unread: Vec::new(),
             conversation: None,
@@ -289,6 +306,15 @@ impl Session {
     /// the caller's choice.
     pub fn arguments(&self) -> &[String] {
         &self.arguments
+    }
+
+    /// The files to write in the home folder of the program before it
+    /// starts, each at its path from there with what it holds. They set the
+    /// program to ask before everything, where only a file can. The program
+    /// needs a home folder of its own when there are any, since they take
+    /// the place of what was there.
+    pub fn files(&self) -> &[(PathBuf, Vec<u8>)] {
+        &self.files
     }
 
     /// What to write once the program has started.
@@ -316,10 +342,14 @@ impl Session {
     /// [`Event::Permission`] carried. It is nothing when no request with
     /// this id waits for an answer.
     pub fn answer(&mut self, request: &str, decision: Decision) -> Vec<u8> {
-        match self.mode {
-            Mode::Chat => lines(&self.chat.answer(request, decision)),
-            Mode::OneShot => Vec::new(),
+        let Some(action) = self.asked.remove(request) else {
+            return Vec::new();
+        };
+        // An action that names nothing would stand for all of its kind.
+        if decision == Decision::AllowAlways && action.named() {
+            self.allowed.push(action);
         }
+        lines(&self.chat.answer(request, decision != Decision::Deny))
     }
 
     /// Whether a chat has work that is not over: a message that the session
@@ -368,21 +398,28 @@ impl Session {
             }
         }
         self.unread.drain(..start);
-        if self.mode == Mode::OneShot {
-            events.retain(|event| match event {
-                // Nobody answers a one-shot run.
-                Event::Permission { id, .. } => {
-                    replies.extend(self.chat.answer(id, Decision::Deny));
-                    false
-                }
-                Event::Ended(_) => {
-                    self.done_writing = true;
-                    true
-                }
-                _ => true,
-            });
-        }
         events.retain(|event| match event {
+            Event::Permission { id, action, .. } => {
+                let ruling = match self.permissions.decide(action, &self.folder) {
+                    _ if self.allowed.contains(action) => Ruling::Allow,
+                    // Nobody answers a one-shot run.
+                    Ruling::Ask if self.mode == Mode::OneShot => Ruling::Deny,
+                    ruling => ruling,
+                };
+                if ruling == Ruling::Ask {
+                    self.asked.insert(id.clone(), action.clone());
+                } else {
+                    replies.extend(self.chat.answer(id, ruling == Ruling::Allow));
+                }
+                ruling == Ruling::Ask
+            }
+            Event::Ended(_) => {
+                self.done_writing |= self.mode == Mode::OneShot;
+                // The program no longer waits for the answers it asked for
+                // during the turn.
+                self.asked.clear();
+                true
+            }
             Event::Conversation(id) if id.is_empty() || self.conversation.as_ref() == Some(id) => {
                 false
             }

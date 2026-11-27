@@ -8,18 +8,19 @@ It works at two levels. A session translates: it turns what the caller wants int
 
 A session:
 
-- Give the arguments to start a CLI's program with, for a conversation that is new or resumed, with its instructions, its model, its effort and what the agent may do without asking.
+- Give the arguments to start a CLI's program with, for a conversation that is new or resumed, with its instructions, its model, its effort and what the agent may do without asking. And the files to write in the program's home folder, for a CLI that reads some of its settings only from there.
 - Turn what the caller wants into the bytes to write to the program: a message, the answer to a request for a permission, an interrupt.
 - Turn the bytes the program writes into events that all CLIs share: the id of the conversation, text, reasoning, a tool call and its result, a request for a permission, the tokens used, the limits of the plan, and the end of a turn. Anything else passes through as the program wrote it.
+- Decide what the agent may do, by rules that mean the same for every CLI. Each CLI is set to ask before everything it does, and the session answers each request: what the rules allow or deny at once, and the rest by asking the caller. A request names its action in terms that all CLIs share.
 - Hold what a program cannot take yet, and give it once it can: a message for a Codex thread or an Antigravity session that is not open, an interrupt for a turn that has not started.
 - Tell the caller of a one-shot run when to close the program's input: once the turn has ended.
-- Deny by itself, in a one-shot run, what the agent asks for: nobody is there to answer.
+- Deny by itself, in a one-shot run, what the rules ask for: nobody is there to answer.
 - Refuse at once a request of the program that is not for a permission, so that the program never waits for an answer that will not come.
 - Say what the program of a CLI needs around it, whoever starts it: the destinations it must reach, the file that holds its login, the folder that holds its conversations, and the environment that keeps it from updating itself.
 
 A run:
 
-- Start the program of a CLI that a description names, with the arguments of its conversation and the environment that keeps it from updating itself. The folder and the rest of the environment are those of the caller, unless the description names others.
+- Start the program of a CLI that a description names, with the arguments of its conversation and the environment that keeps it from updating itself, once the files of its home folder are written. The folder, the home folder and the rest of the environment are those of the caller, unless the description names others.
 - Pass on what the library has no word for: arguments of the CLI's own, which follow the ones of the library.
 - Give the program one prompt, or all that the caller of a chat asks for, in the order it was asked: a message, the answer to a request for a permission, an interrupt.
 - Give the caller the events of the program in the order they came, then how the program ended.
@@ -38,20 +39,26 @@ It speaks to each CLI in two modes: a chat, of many turns, with permissions and 
 
 Each CLI also has a form for one prompt, which the crate does not use, so that a one-shot run goes as a chat does: Claude Code's print mode takes the prompt as plain text, Codex has `codex exec`, and Antigravity has `agy --print`.
 
-What the agent may do without asking has three levels. The one in the middle is the setting that each CLI has between asking and everything, so the line is where that CLI draws it:
+What the agent may do without asking is everything, or what rules decide:
 
-| | `ask` | `edits` | `everything` |
-|---|---|---|---|
-| Claude Code | Its default mode: it asks before it changes a file or runs a command. | Its mode that accepts edits: it changes the files of its folder, and asks before a command. | Every guard off. |
-| Codex | It asks before a command it does not know as safe. In a one-shot run, what it runs may write nothing. | It asks when it wants to go beyond its folder. What it runs may write in the folder, and nowhere else. | Every guard off. |
-| Antigravity | Its default mode: it asks before edits and commands. | Its mode that accepts edits. | Every guard off. |
-| Any other agent of the protocol | It asks as it is set to, and the caller answers each request. | The session allows by itself what stays in the folder and runs nothing: to read, to search, and to change, move or delete a file. | The session allows by itself all that the agent asks for. |
+- **Everything:** every action and every tool, without asking, searching the web included.
+- **Rules**, and whether the agent may search the web. With no rule, it may do nothing, not even read the files of its folder. A rule names a kind of action, a target if it wants one, and a decision: allow, ask or deny. A rule that has no target covers every action of its kind.
+  - **Read** and **write**: a path, which covers that file, or that folder and all it holds. One that has no root starts at the folder of the conversation.
+  - **Command**: the first words of a command. A command is covered by its words only when it is plain: words alone, with nothing that a shell reads as an operator, a redirection or an expansion. Any other command is covered only by a rule that has no words.
+  - **Fetch**: a domain, which covers its subdomains too.
+  - **MCP**: a server, or one tool of it.
+- **What decides:** where several rules cover an action, the strictest decides, whatever their order: deny, then ask, then allow. What no rule covers is asked. Looking through a folder counts the rules on what it holds too: a folder that holds a denied file may not be searched. A search of the web is allowed or denied, never asked, since some CLIs cannot ask before one.
+- **Asked:** in a chat the caller answers, and in a one-shot run the session denies. A request names its action: to read a file, to look through a folder, to write files, to run a command, to fetch a URL, to use a tool of an MCP server, or to use another tool of the CLI, by its name. The tool and its input, as the CLI names them, come with it. An answer that allows from now on allows the same action again, for as long as the session lasts. An action that does not name what it acts on, such as the use of another tool of the CLI, is allowed this once.
+- **The CLI's own:** the session allows by itself what a CLI does that acts on nothing outside the conversation, such as loading the description of a tool, keeping a list of what to do, or starting a subagent, whose own actions are asked in their turn.
 
-An answer that allows from now on is what each CLI offers for the request it answers, and a plain allow where the CLI offers nothing of the kind. Nothing of it outlasts the run of the program:
+How each CLI is set to ask before everything:
 
-- **Claude Code** suggests rules with a request. They are taken for this run of its program, and none is written to a file of settings.
-- **Codex** offers to allow for the session, for some requests. It also offers to allow with a rule for the commands of this kind, which is never taken: Codex writes that rule to its settings, where it would outlast the run.
-- **Antigravity** offers an option that holds from now on, for some requests.
+| | How it asks | Searching the web |
+|---|---|---|
+| Claude Code | A rule of its settings that asks before any tool, given for the run. The settings of the working folder are not loaded. | It asks. |
+| Codex | Its policy for a folder that it does not trust, which asks before every command and every change of a file, and its sandbox off, so that what is allowed does all it does. | On or off. |
+| Antigravity | Its strict mode, in a file of its home folder. | A hook, in another file of its home folder, stops each search unless the agent may search. |
+| Any other agent of the protocol | It asks as it is set to. | As it is set to. |
 
 ## The command
 
@@ -69,8 +76,10 @@ The description holds what the library is given, under the same names:
 - `arguments` are arguments of the CLI's own, for what the library has no word for. They follow the ones that the library gives.
 - `[env]` holds variables to add to the environment of the command, which the program gets, or to give another value there.
 - `cwd` is the folder the program starts in, which is where the conversation takes place. Without it, that is the folder of the command. One that has no root starts where it is written, as `program` does.
+- `home` is the home folder of the program, where the files that set it to ask are written. Antigravity needs one of its own. One that has no root starts where it is written.
 - `prompt` is the one prompt of a one-shot run. Without it, the run is a chat.
-- `[conversation]` holds `resume`, `instructions`, `model`, `effort` and `permissions`, which is `ask`, `edits` or `everything`. All can be left out, and the agent then asks.
+- `[conversation]` holds `resume`, `instructions`, `model`, `effort` and `permissions`. All can be left out.
+- `permissions` is `"everything"`, or a table: `search`, which is `true` when the agent may search the web, and `[conversation.permissions.rules.<name>]`, each rule under a name. A rule has `kind`, which is `read`, `write`, `command`, `fetch` or `mcp`, its target if it wants one, and `decision`, which is `allow`, `ask` or `deny`. The target is `path` for reading and writing, `command` for a command, its first words with spaces between them, `domain` for fetching, and `server` and `tool` for an MCP tool.
 
 It prints each event as one line of JSON:
 
@@ -81,7 +90,7 @@ It prints each event as one line of JSON:
 | `{"thinking":"…"}` | Reasoning the agent shows. |
 | `{"tool-call":{"id":"t1","name":"Bash","input":{…}}}` | The agent starts to use a tool. |
 | `{"tool-result":{"id":"t1","output":"…","failed":false}}` | The use of that tool ended. |
-| `{"permission":{"id":"p1","tool":"Bash","input":{…}}}` | The agent asks whether it may do something, and waits. |
+| `{"permission":{"id":"p1","action":{"command":"rm -r build"},"tool":"Bash","input":{…}}}` | The agent asks whether it may do something, and waits. The action is one of `read`, `look`, `write`, `command`, `fetch`, `mcp` and `other`. |
 | `{"usage":{"counts":"turn","input":12,"cached":0,"output":3}}` | The tokens that were used, by the turn or by the whole `conversation`. |
 | `{"limits":[{"window_minutes":300,"used":0.4,"resets_at":1790000000}]}` | How much of the account's plan is used. |
 | `{"ended":"done"}` | The turn is over. It is `"interrupted"` after an interrupt, and `{"failed":"…"}` with the reason when it failed. |
@@ -92,7 +101,7 @@ In a chat, it reads what to ask of the agent on its input, one line of JSON for 
 | Line | What it asks |
 |---|---|
 | `{"message":"…"}` | A message for the agent, which starts a turn. |
-| `{"answer":{"request":"p1","decision":"allow"}}` | The answer to the request for a permission that had this id: `allow`, `allow-always` or `deny`. |
+| `{"answer":{"request":"p1","decision":"allow"}}` | The answer to the request for a permission that had this id: `allow`, `allow-always`, which allows the same action from now on, or `deny`. |
 | `"interrupt"` | Stop the turn. |
 
 A line that is not a request is said on the standard error, and the chat goes on. A one-shot run reads nothing.
@@ -107,6 +116,12 @@ The command ends with the status of the program, with 128 plus the number of the
 - Know what an agent needs around it when it is known by its protocol alone: the destinations it must reach, where its login is, and what keeps it from updating itself.
 - Keep the history of a conversation, or list, move or remove the conversations that a CLI keeps. It says which folder holds them, and they are the CLI's: how it lays them out there is not part of what it documents.
 - Make the CLIs count tokens the same way. Claude Code and Antigravity count each turn, and Codex counts the whole conversation so far: each count says which of the two it is.
+- Confine what an allowed command does: it does all it does. That is the job of a sandbox around the program.
+- See what a CLI does without asking:
+  - Codex reads and fetches only through commands, so its reads and fetches are asked as commands.
+  - Codex runs a tool of an MCP server that says it only reads without asking, unless its settings set that server to ask.
+  - Antigravity runs the commands of the hooks that the working folder holds.
+  - An agent known by its protocol alone asks for what it asks for.
 
 ## What it must not know
 
@@ -115,9 +130,10 @@ Sandboxes, or anything else of Lane. It is given a choice of CLI and bytes, and 
 ## How stable this is
 
 - Claude Code documents its print mode for scripts, with its input streamed too. It asks for permissions and takes interrupts with the messages that Anthropic's own SDK uses.
-- Codex calls its app server experimental.
+- Codex calls its app server experimental. Its policy for a folder that it does not trust is one that its source calls internal, and that its own settings file refuses: its app server takes it for a thread.
+- Antigravity reads its strict mode and its hooks from files of its home folder, which the library writes whole.
 - Antigravity speaks version 1 of the Agent Client Protocol, which is a published protocol. The instructions for the agent go in a field of Antigravity's own.
-- Any other agent of that protocol is spoken to with what the protocol names, and nothing else. A model and an effort are the options of a session that the protocol names `model` and `thought_level`: an agent that has none refuses them, and the caller is told. The protocol has no place for instructions, so they are the start of the first message of a new conversation. And no setting for what an agent may do without asking, so the session allows it as the agent asks for it, as far as the agent asks.
+- Any other agent of that protocol is spoken to with what the protocol names, and nothing else. A model and an effort are the options of a session that the protocol names `model` and `thought_level`: an agent that has none refuses them, and the caller is told. The protocol has no place for instructions, so they are the start of the first message of a new conversation. And no setting that makes an agent ask before everything: its requests are answered by the kind of action and the places that the protocol names.
 - Each of the three keeps its conversations as files, in the folder that the library names, and resumes one by its id from any working folder: with the versions checked on 26 November 2026, each resumed a conversation from another folder than the one it took place in.
 - So the crate comes with a check against the real programs, to run before the binary of a CLI is swapped for another version:
 
@@ -125,7 +141,7 @@ Sandboxes, or anything else of Lane. It is given a choice of CLI and bytes, and 
   cargo test --package agent --test contract -- --ignored
   ```
 
-  It needs each CLI installed and logged in, and it uses tokens. `AGENT_CLAUDE`, `AGENT_CODEX` and `AGENT_ANTIGRAVITY` name the binaries to check, in place of the ones on the `PATH`, and a test runs one CLI alone when it is named: `claude_code`, `codex` or `antigravity`. The test `acp` speaks to Antigravity's program as to an agent that is known by the protocol alone. `AGENT_RECORD` names a folder to keep each exchange in. The other tests replay such exchanges, cut down, at no cost.
+  It needs each CLI installed and logged in, and it uses tokens. `AGENT_CLAUDE`, `AGENT_CODEX` and `AGENT_ANTIGRAVITY` name the binaries to check, in place of the ones on the `PATH`, and a test runs one CLI alone when it is named: `claude_code`, `codex` or `antigravity`. `AGENT_ANTIGRAVITY_HOME` names a home folder of Antigravity's own, which holds its login. The test `acp` speaks to Antigravity's program as to an agent that is known by the protocol alone. `AGENT_RECORD` names a folder to keep each exchange in. The other tests replay such exchanges, cut down, at no cost.
 
 ## Requirements
 
@@ -137,7 +153,7 @@ Linux 5.3 or later for a run, which watches the program through a file descripto
 
 ### Run one prompt, or chat
 
-One file serves both: the run is one-shot when it has a prompt, and a chat when it has none.
+One file serves both: the run is one-shot when it has a prompt, and a chat when it has none. Its rules say what the agent may do without asking.
 
 ```toml
 # agent.toml
@@ -146,6 +162,24 @@ program = "claude"
 
 [conversation]
 instructions = "Answer in one word."
+
+# The agent may read the files of its folder, but for those of `secrets`,
+# and run `cargo test` with any arguments. What no rule covers is asked in a
+# chat, and denied in a one-shot run.
+[conversation.permissions.rules.folder]
+kind = "read"
+path = "."
+decision = "allow"
+
+[conversation.permissions.rules.secrets]
+kind = "read"
+path = "secrets"
+decision = "deny"
+
+[conversation.permissions.rules.tests]
+kind = "command"
+command = "cargo test"
+decision = "allow"
 ```
 
 Here an operation gives the prompt. Without one, the command reads the requests of a chat on its input, one line of JSON each, and the chat ends with that input.
@@ -166,10 +200,10 @@ $ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And th
 {"ended":"done"}
 ```
 
-An agent that asks before it acts, in a chat, prints a request and waits. The line that answers it carries the id of the request. Here the first line is printed by the command and the second is typed:
+In a chat, what the rules ask for is printed as a request, with the action in the same terms for every CLI, and the command waits. The line that answers it carries the id of the request. Here the first line is printed by the command and the second is typed:
 
 ```text
-{"permission":{"id":"p1","tool":"Bash","input":{"command":"rm -r build"}}}
+{"permission":{"id":"p1","action":{"command":"rm -r build"},"tool":"Bash","input":{"command":"rm -r build"}}}
 {"answer":{"request":"p1","decision":"deny"}}
 ```
 
@@ -177,12 +211,19 @@ An agent that asks before it acts, in a chat, prints a request and waits. The li
 <summary>The same in code</summary>
 
 ```rust,no_run
-use agent::{Cli, Conversation, Decision, Event, Request, Run};
+use agent::{Cli, Conversation, Covers, Decision, Event, Permissions, Request, Rule, Ruling, Run};
 
 fn main() -> std::io::Result<()> {
+    let rule = |covers, decision| Rule { covers, decision };
+    let rules = vec![
+        rule(Covers::Read(Some(".".into())), Ruling::Allow),
+        rule(Covers::Read(Some("secrets".into())), Ruling::Deny),
+        rule(Covers::Command(Some(vec!["cargo".into(), "test".into()])), Ruling::Allow),
+    ];
     let chat = Run {
         conversation: Conversation {
             instructions: Some("Answer in one word.".into()),
+            permissions: Permissions::Restricted { rules, search: false },
             ..Conversation::default()
         },
         ..Run::new(Cli::ClaudeCode, "claude")
@@ -209,7 +250,7 @@ fn main() -> std::io::Result<()> {
     let mut turns = 0;
     for event in &mut running {
         match event {
-            // The caller decides what the agent may do.
+            // The caller decides what the rules ask for.
             Event::Permission { id, .. } => {
                 if let Some(speaker) = &speaker {
                     let decision = Decision::Deny;
@@ -240,20 +281,35 @@ fn main() -> std::io::Result<()> {
 A caller that starts the program itself uses a session to translate: the session gives the arguments and the bytes to write, and turns what the program writes into events. This starts no CLI: what a program would write is given as text. It also shows what a CLI needs around its program.
 
 ```rust
-use agent::{Cli, Conversation, Decision, End, Event, Mode, Permissions, Session};
+use std::path::Path;
+
+use agent::{
+    Action, Cli, Conversation, Covers, Decision, End, Event, Mode, Permissions, Rule, Ruling,
+    Session,
+};
 
 fn main() {
+    // The agent may run `cargo test`, and the rest is asked.
+    let tests = Rule {
+        covers: Covers::Command(Some(vec!["cargo".into(), "test".into()])),
+        decision: Ruling::Allow,
+    };
     let conversation = Conversation {
         resume: None,
         instructions: Some("Answer in one word.".into()),
         model: None,
         effort: None,
-        permissions: Permissions::Ask,
+        permissions: Permissions::Restricted {
+            rules: vec![tests],
+            search: false,
+        },
     };
+    let folder = Path::new("/work");
 
     // One prompt for Claude Code. The caller starts `claude` with these
-    // arguments, in the folder of the conversation.
-    let mut session = Session::new(Cli::ClaudeCode, Mode::OneShot, &conversation);
+    // arguments, in the folder of the conversation: they set it to ask the
+    // session before any tool.
+    let mut session = Session::new(Cli::ClaudeCode, Mode::OneShot, &conversation, folder);
     assert_eq!(
         session.arguments(),
         [
@@ -261,7 +317,10 @@ fn main() {
             "--output-format=stream-json",
             "--verbose",
             "--input-format=stream-json",
+            r#"--settings={"permissions":{"ask":["*"]}}"#,
+            "--setting-sources=user",
             "--permission-mode=default",
+            "--permission-prompt-tool=stdio",
             "--append-system-prompt=Answer in one word.",
         ]
     );
@@ -295,7 +354,7 @@ fn main() {
         instructions: None,
         ..conversation
     };
-    let mut session = Session::new(Cli::Codex, Mode::Chat, &conversation);
+    let mut session = Session::new(Cli::Codex, Mode::Chat, &conversation, folder);
     assert_eq!(session.arguments(), ["app-server"]);
     // Once `codex` has started, the caller writes the opening, which asks
     // Codex for a thread.
@@ -303,29 +362,40 @@ fn main() {
     assert!(opening.contains(r#""method":"thread/start""#));
     // Codex takes no message before the thread is open: the session holds
     // this one, and gives it when Codex says the thread is open.
-    assert!(session.message("Remove the build folder.").is_empty());
+    assert!(session.message("Test, then remove the build folder.").is_empty());
     let reading = session.read(b"{\"id\":1,\"result\":{\"thread\":{\"id\":\"7f3a\"}}}\n");
     assert_eq!(reading.events, [Event::Conversation("7f3a".into())]);
     let reply = String::from_utf8(reading.reply).unwrap();
     assert!(reply.contains(r#""method":"turn/start""#));
-    assert!(reply.contains("Remove the build folder."));
-    // The agent asks before it runs a command, and the caller decides.
-    let request = concat!(
-        r#"{"id":0,"method":"item/commandExecution/requestApproval","#,
-        r#""params":{"command":"rm -r build"}}"#,
-        "\n",
-    );
-    let reading = session.read(request.as_bytes());
-    let Event::Permission { id, tool, input } = &reading.events[0] else {
+    // Codex asks before each command, in a shell of its own. What the rules
+    // allow is answered at once, and the caller is not asked.
+    let request = |id: u64, line: &str| {
+        let params = format!(r#"{{"command":"/bin/bash -lc '{line}'"}}"#);
+        let method = r#""method":"item/commandExecution/requestApproval""#;
+        format!("{{\"id\":{id},{method},\"params\":{params}}}\n")
+    };
+    let reading = session.read(request(2, "cargo test").as_bytes());
+    assert_eq!(reading.events, []);
+    assert_eq!(reading.reply, b"{\"id\":2,\"result\":{\"decision\":\"accept\"}}\n");
+    // The rest is asked, with its action in the terms of every CLI, and the
+    // caller decides.
+    let reading = session.read(request(3, "rm -r build").as_bytes());
+    let Event::Permission { id, action, tool, .. } = &reading.events[0] else {
         panic!("the agent asks");
     };
+    assert_eq!(*action, Action::Command("rm -r build".into()));
     assert_eq!(tool, "commandExecution");
-    assert_eq!(input["command"], "rm -r build");
     let answer = session.answer(id, Decision::Deny);
-    assert_eq!(answer, b"{\"id\":0,\"result\":{\"decision\":\"decline\"}}\n");
+    assert_eq!(answer, b"{\"id\":3,\"result\":{\"decision\":\"decline\"}}\n");
     // The turn ends, and the caller may send the next message.
     let end = "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"status\":\"completed\"}}}\n";
     assert_eq!(session.read(end.as_bytes()).events, [Event::Ended(End::Done)]);
+
+    // Antigravity reads that it is to ask before everything from files of
+    // its home folder, which the caller writes before it starts it.
+    let session = Session::new(Cli::Antigravity, Mode::Chat, &conversation, folder);
+    let files: Vec<_> = session.files().iter().map(|(path, _)| path.to_str().unwrap()).collect();
+    assert_eq!(files, [".gemini/antigravity-cli/settings.json", ".gemini/config/hooks.json"]);
 
     // What a program needs around it, to prepare before it starts.
     let needs = Cli::ClaudeCode.needs();

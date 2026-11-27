@@ -62,7 +62,10 @@ fn a_chat_reads_requests_and_prints_events_line_by_line_until_its_input_ends() {
 
     writeln!(input, "nonsense\n\n{{\"message\":\"ask\"}}").unwrap();
     assert_eq!(line(), r#"{"conversation":"0b0d"}"#);
-    let asked = r#"{"permission":{"id":"p1","tool":"Bash","input":{"command":"rm -r build"}}}"#;
+    let asked = concat!(
+        r#"{"permission":{"id":"p1","action":{"command":"rm -r build"},"#,
+        r#""tool":"Bash","input":{"command":"rm -r build"}}}"#,
+    );
     assert_eq!(line(), asked);
     writeln!(
         input,
@@ -129,7 +132,7 @@ fn it_ends_as_its_program_ended_and_with_125_when_it_cannot_run_it() {
         (
             "permissions",
             "cli = \"codex\"\nprogram = \"codex\"\n[conversation]\npermissions = \"all\"\n",
-            "unknown variant `all`",
+            r#"string "all", expected "everything""#,
         ),
     ] {
         let file = written(name, wrong);

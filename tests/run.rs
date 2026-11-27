@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use agent::{Cli, Conversation, Decision, End, Event, Request, Run};
+use agent::{Action, Cli, Conversation, Decision, End, Event, Request, Run};
 use test_support::ticks;
 
 /// A run of the stand-in, which does what these instructions name: a chat
@@ -90,8 +90,17 @@ fn what_a_chat_is_asked_reaches_the_program_in_order_until_the_caller_lets_go() 
     for event in &mut running {
         match (&event, &speaker) {
             // The answer goes to the request that waits.
-            (Event::Permission { id, tool, input }, Some(asking)) => {
+            (
+                Event::Permission {
+                    id,
+                    action,
+                    tool,
+                    input,
+                },
+                Some(asking),
+            ) => {
                 assert_eq!((id.as_str(), tool.as_str()), ("p1", "Bash"));
+                assert_eq!(*action, Action::Command("rm -r build".into()));
                 assert_eq!(input["command"], "rm -r build");
                 asking.ask(Request::Answer {
                     request: id.clone(),

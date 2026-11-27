@@ -1,0 +1,289 @@
+//! What the agent may do: the permissions of a conversation, the rules they
+//! hold, the actions an agent asks for, and what the rules decide for each.
+
+use std::path::{Component, Path, PathBuf};
+
+/// What the agent may do without asking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Permissions {
+    /// Everything, without asking: every action, every tool, and searching
+    /// the web.
+    Everything,
+    /// What the rules decide. What no rule covers is asked, and is denied
+    /// in a one-shot run, where nobody answers. With no rule, the agent may
+    /// not even read the files of its folder.
+    Restricted {
+        rules: Vec<Rule>,
+        /// Whether the agent may search the web. A search is allowed or
+        /// denied, and never asked: some CLIs cannot ask before one.
+        search: bool,
+    },
+}
+
+impl Default for Permissions {
+    fn default() -> Permissions {
+        Permissions::Restricted {
+            rules: Vec::new(),
+            search: false,
+        }
+    }
+}
+
+/// A rule: the actions it covers, and what it decides for them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    pub covers: Covers,
+    pub decision: Ruling,
+}
+
+/// The actions that a rule covers. One that has no target covers every
+/// action of its kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Covers {
+    /// Reading the file at this path, or anything in the folder at this
+    /// path. A path that has no root starts at the folder of the
+    /// conversation.
+    Read(Option<PathBuf>),
+    /// Creating, changing, moving or deleting what is at this path, as for
+    /// reading.
+    Write(Option<PathBuf>),
+    /// Running a command that starts with these words. A command is covered
+    /// by its words only when it is plain: words alone, with nothing that a
+    /// shell reads as an operator, a redirection or an expansion. A command
+    /// that is not plain is covered only by a rule that has no words.
+    Command(Option<Vec<String>>),
+    /// Fetching from this domain, or from one of its subdomains.
+    Fetch(Option<String>),
+    /// Using a tool of this MCP server, or this one tool of it.
+    Mcp {
+        server: Option<String>,
+        tool: Option<String>,
+    },
+}
+
+/// What a rule decides. Where several rules cover an action, the strictest
+/// decides, whatever their order: deny, then ask, then allow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum Ruling {
+    Allow,
+    Ask,
+    Deny,
+}
+
+/// What the agent asks to do, in the terms that all CLIs share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum Action {
+    /// To read this file.
+    Read(PathBuf),
+    /// To list this folder, or to search what it holds.
+    Look(PathBuf),
+    /// To create, change, move or delete these files.
+    Write(Vec<PathBuf>),
+    /// To run this command line.
+    Command(String),
+    /// To fetch from this URL.
+    Fetch(String),
+    /// To search the web for this.
+    Search(String),
+    /// To use this tool of this MCP server.
+    Mcp { server: String, tool: String },
+    /// To use a tool of the CLI's own that is none of these, which has
+    /// this name.
+    Other(String),
+}
+
+impl Action {
+    /// Whether the action names what it acts on, so that it can be told
+    /// from others of its kind. A tool of the CLI's own names nothing.
+    pub(crate) fn named(&self) -> bool {
+        match self {
+            // No path is the folder of the conversation.
+            Action::Look(_) => true,
+            Action::Read(path) => !path.as_os_str().is_empty(),
+            Action::Write(paths) => {
+                let named = |path: &PathBuf| !path.as_os_str().is_empty();
+                !paths.is_empty() && paths.iter().all(named)
+            }
+            Action::Command(text) | Action::Fetch(text) | Action::Search(text) => {
+                !text.trim().is_empty()
+            }
+            Action::Mcp { server, tool } => !server.is_empty() && !tool.is_empty(),
+            Action::Other(_) => false,
+        }
+    }
+}
+
+impl Permissions {
+    /// What these permissions decide for an action of a conversation that
+    /// takes place in this folder. The matching goes by names: what a path
+    /// leads to through a link of the file system is not followed.
+    pub fn decide(&self, action: &Action, folder: &Path) -> Ruling {
+        let (rules, search) = match self {
+            Permissions::Everything => return Ruling::Allow,
+            Permissions::Restricted { rules, search } => (rules, *search),
+        };
+        // The strictest decision of the rules that cover an action, if any
+        // does.
+        let ruled = |covered: &dyn Fn(&Covers) -> bool| {
+            let covering = rules.iter().filter(|rule| covered(&rule.covers));
+            covering.map(|rule| rule.decision).max()
+        };
+        let reading = |path: &Path| {
+            let path = placed(folder, path);
+            ruled(&|covers| matches!(covers, Covers::Read(under) if within(&path, under, folder)))
+        };
+        let decided = match action {
+            Action::Read(path) => reading(path),
+            // What the folder holds may be shown: a rule that denies or asks
+            // for anything in it counts too.
+            Action::Look(path) => {
+                let looked = placed(folder, path);
+                let inside = rules.iter().filter(|rule| {
+                    let held = |under: &PathBuf| placed(folder, under).starts_with(&looked);
+                    rule.decision != Ruling::Allow
+                        && matches!(&rule.covers, Covers::Read(Some(under)) if held(under))
+                });
+                reading(path).max(inside.map(|rule| rule.decision).max())
+            }
+            Action::Write(paths) => {
+                let written = paths.iter().map(|path| {
+                    let path = placed(folder, path);
+                    let covered = ruled(&|covers| {
+                        matches!(covers, Covers::Write(under) if within(&path, under, folder))
+                    });
+                    covered.unwrap_or(Ruling::Ask)
+                });
+                written.max()
+            }
+            Action::Command(line) => {
+                let words = plain(line);
+                ruled(&|covers| match covers {
+                    Covers::Command(None) => true,
+                    Covers::Command(Some(first)) => {
+                        words.as_ref().is_some_and(|words| words.starts_with(first))
+                    }
+                    _ => false,
+                })
+            }
+            Action::Fetch(url) => {
+                let host = host(url);
+                ruled(&|covers| match covers {
+                    Covers::Fetch(None) => true,
+                    Covers::Fetch(Some(domain)) => host.as_deref().is_some_and(|host| {
+                        let domain = domain.to_ascii_lowercase();
+                        host == domain || host.ends_with(&format!(".{domain}"))
+                    }),
+                    _ => false,
+                })
+            }
+            Action::Search(_) if search => Some(Ruling::Allow),
+            Action::Search(_) => Some(Ruling::Deny),
+            Action::Mcp { server, tool } => ruled(&|covers| match covers {
+                Covers::Mcp {
+                    server: named,
+                    tool: one,
+                } => {
+                    named.as_ref().is_none_or(|named| named == server)
+                        && one.as_ref().is_none_or(|one| one == tool)
+                }
+                _ => false,
+            }),
+            Action::Other(_) => None,
+        };
+        decided.unwrap_or(Ruling::Ask)
+    }
+
+    /// Whether the agent may search the web.
+    pub(crate) fn search(&self) -> bool {
+        match self {
+            Permissions::Everything => true,
+            Permissions::Restricted { search, .. } => *search,
+        }
+    }
+}
+
+/// Whether a path is the one of a rule, or lies in it. A rule that names no
+/// path covers them all.
+fn within(path: &Path, under: &Option<PathBuf>, folder: &Path) -> bool {
+    under
+        .as_ref()
+        .is_none_or(|under| path.starts_with(placed(folder, under)))
+}
+
+/// A path from the root, with no `.` and no `..`: one that has no root
+/// starts at the folder.
+fn placed(folder: &Path, path: &Path) -> PathBuf {
+    let mut placed = PathBuf::new();
+    for component in folder.join(path).components() {
+        match component {
+            Component::ParentDir => {
+                placed.pop();
+            }
+            Component::CurDir => {}
+            other => placed.push(other),
+        }
+    }
+    placed
+}
+
+/// The words of a plain command line: words alone, quoted or not, with
+/// nothing that a shell reads as an operator, a redirection, a comment or
+/// an expansion. `None` for any other line, and for one with no word.
+pub(crate) fn plain(line: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    // The word that is read, if one has started.
+    let mut word: Option<String> = None;
+    let mut characters = line.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            ' ' | '\t' => words.extend(word.take()),
+            '\'' => {
+                let word = word.get_or_insert_with(String::new);
+                loop {
+                    match characters.next()? {
+                        '\'' => break,
+                        quoted => word.push(quoted),
+                    }
+                }
+            }
+            '"' => {
+                let word = word.get_or_insert_with(String::new);
+                loop {
+                    match characters.next()? {
+                        '"' => break,
+                        // What a shell expands, or reads as an escape, there.
+                        '$' | '`' | '\\' | '!' => return None,
+                        quoted => word.push(quoted),
+                    }
+                }
+            }
+            '\\' => match characters.next()? {
+                '\n' => return None,
+                escaped => word.get_or_insert_with(String::new).push(escaped),
+            },
+            ';' | '&' | '|' | '<' | '>' | '(' | ')' | '$' | '`' | '{' | '}' | '*' | '?' | '['
+            | ']' | '~' | '#' | '!' | '\n' | '\r' => return None,
+            // A variable that the command is given, before its name.
+            '=' if words.is_empty() => return None,
+            other => word.get_or_insert_with(String::new).push(other),
+        }
+    }
+    words.extend(word);
+    (!words.is_empty()).then_some(words)
+}
+
+/// The host that a URL names, in lower case.
+fn host(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = match host.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next()?,
+        None => host.split(':').next()?,
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}

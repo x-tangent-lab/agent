@@ -1,14 +1,13 @@
-//! Claude Code: the arguments of its print mode, and the JSON lines it
-//! reads and writes there.
+//! Claude Code: the arguments of its print mode, the JSON lines it reads
+//! and writes there, and the actions its tools stand for.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
 use crate::json::text;
-use crate::{
-    Chat, Conversation, Counts, Decision, End, Event, Limit, Mode, Needs, Permissions, Usage,
-};
+use crate::{Action, Chat, Conversation, Counts, End, Event, Limit, Needs, Setup, Usage};
 
 /// What its program needs around it.
 pub(crate) const NEEDS: Needs = Needs {
@@ -19,33 +18,30 @@ pub(crate) const NEEDS: Needs = Needs {
 };
 
 /// The arguments of a run, and how to speak with its program.
-pub(crate) fn session(
-    mode: Mode,
-    conversation: &Conversation,
-) -> (Vec<String>, Box<dyn Chat + Send>) {
-    (
-        arguments(mode, conversation),
-        Box::new(Streaming::default()),
-    )
+pub(crate) fn session(conversation: &Conversation) -> Setup {
+    Setup {
+        arguments: arguments(conversation),
+        files: Vec::new(),
+        chat: Box::new(Streaming::default()),
+    }
 }
 
-fn arguments(mode: Mode, conversation: &Conversation) -> Vec<String> {
-    let mut arguments = vec![
+fn arguments(conversation: &Conversation) -> Vec<String> {
+    let arguments = [
         "--print",
         "--output-format=stream-json",
         "--verbose",
         "--input-format=stream-json",
-    ];
-    match conversation.permissions {
-        Permissions::Everything => arguments.push("--dangerously-skip-permissions"),
-        Permissions::Ask => arguments.push("--permission-mode=default"),
-        Permissions::Edits => arguments.push("--permission-mode=acceptEdits"),
-    }
-    if conversation.permissions != Permissions::Everything && mode == Mode::Chat {
+        // A rule that asks before any tool: nothing is allowed by the
+        // program itself. The settings of the folder, which could allow
+        // more or run hooks, are not loaded.
+        r#"--settings={"permissions":{"ask":["*"]}}"#,
+        "--setting-sources=user",
+        "--permission-mode=default",
         // The program asks on its standard output, as it does for
         // Anthropic's own SDK.
-        arguments.push("--permission-prompt-tool=stdio");
-    }
+        "--permission-prompt-tool=stdio",
+    ];
     let mut arguments: Vec<String> = arguments.into_iter().map(String::from).collect();
     let options = [
         ("--resume", &conversation.resume),
@@ -61,12 +57,41 @@ fn arguments(mode: Mode, conversation: &Conversation) -> Vec<String> {
     arguments
 }
 
+/// The action that the use of a tool stands for, or `None` for a tool that
+/// acts on nothing outside the conversation.
+fn action(tool: &str, input: &Value) -> Option<Action> {
+    let path = |field: &str| PathBuf::from(text(input, field));
+    Some(match tool {
+        "Read" => Action::Read(path("file_path")),
+        "Glob" | "Grep" | "LS" => Action::Look(path("path")),
+        "Edit" | "MultiEdit" | "Write" => Action::Write(vec![path("file_path")]),
+        "NotebookEdit" => Action::Write(vec![path("notebook_path")]),
+        "Bash" => Action::Command(text(input, "command").to_owned()),
+        "WebFetch" => Action::Fetch(text(input, "url").to_owned()),
+        "WebSearch" => Action::Search(text(input, "query").to_owned()),
+        // Loading the description of a tool, keeping a list of what to do,
+        // planning, reading the instructions of a skill, and a subagent,
+        // whose own tools ask in their turn.
+        "ToolSearch" | "TodoWrite" | "EnterPlanMode" | "ExitPlanMode" | "Skill" | "Task"
+        | "TaskStop" => return None,
+        tool => match tool
+            .strip_prefix("mcp__")
+            .and_then(|tool| tool.split_once("__"))
+        {
+            Some((server, tool)) => Action::Mcp {
+                server: server.to_owned(),
+                tool: tool.to_owned(),
+            },
+            None => Action::Other(tool.to_owned()),
+        },
+    })
+}
+
 /// The chat of the print mode, whose input is streamed too.
 #[derive(Default)]
 struct Streaming {
-    /// Each request for a permission that waits for its answer, by its
-    /// id: allowing it gives its input back, and allowing it from now on
-    /// gives back the rules that the program suggests.
+    /// The input of each request for a permission that waits for its
+    /// answer, by its id: allowing it gives that input back.
     asked: HashMap<String, Value>,
     /// How many messages were sent whose turn has not ended.
     working: u32,
@@ -87,29 +112,15 @@ impl Chat for Streaming {
         vec![json!({"type": "user", "message": {"role": "user", "content": content}})]
     }
 
-    fn answer(&mut self, request: &str, decision: Decision) -> Vec<Value> {
-        let Some(asked) = self.asked.remove(request) else {
+    fn answer(&mut self, request: &str, allow: bool) -> Vec<Value> {
+        let Some(input) = self.asked.remove(request) else {
             return Vec::new();
         };
-        let mut response = match decision {
-            Decision::Allow | Decision::AllowAlways => {
-                json!({"behavior": "allow", "updatedInput": asked["input"]})
-            }
-            Decision::Deny => json!({"behavior": "deny", "message": "This action was denied."}),
+        let response = if allow {
+            json!({"behavior": "allow", "updatedInput": input})
+        } else {
+            json!({"behavior": "deny", "message": "This action was denied."})
         };
-        // The rules that the program suggests for not asking again. They
-        // are taken for this run, and none is written to a file of
-        // settings, wherever the program suggested to keep it.
-        let suggested = asked["permission_suggestions"].as_array();
-        if let (Decision::AllowAlways, Some(suggested)) = (decision, suggested) {
-            let for_this_run = |rule: &Value| {
-                let mut rule = rule.clone();
-                rule["destination"] = json!("session");
-                rule
-            };
-            let rules: Vec<Value> = suggested.iter().map(for_this_run).collect();
-            response["updatedPermissions"] = json!(rules);
-        }
         vec![json!({
             "type": "control_response",
             "response": {"subtype": "success", "request_id": request, "response": response},
@@ -136,12 +147,17 @@ impl Chat for Streaming {
             "control_request" => {
                 let request = &message["request"];
                 if text(request, "subtype") == "can_use_tool" {
-                    self.asked.insert(id.to_owned(), request.clone());
-                    events.push(Event::Permission {
-                        id: id.to_owned(),
-                        tool: text(request, "tool_name").to_owned(),
-                        input: request["input"].clone(),
-                    });
+                    let (tool, input) = (text(request, "tool_name"), &request["input"]);
+                    self.asked.insert(id.to_owned(), input.clone());
+                    match action(tool, input) {
+                        Some(action) => events.push(Event::Permission {
+                            id: id.to_owned(),
+                            action,
+                            tool: tool.to_owned(),
+                            input: input.clone(),
+                        }),
+                        None => replies.extend(self.answer(id, true)),
+                    }
                 } else {
                     // Without an answer, the program would wait for ever.
                     let response = json!({

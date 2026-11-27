@@ -3,18 +3,19 @@
 //! open. The messages are written by hand here, since the real CLIs do not
 //! send them on demand.
 
-use agent::{Cli, Conversation, Decision, End, Event, Mode, Permissions, Session};
+use std::path::Path;
+
+use agent::{
+    Cli, Conversation, Covers, Decision, End, Event, Mode, Permissions, Rule, Ruling, Session,
+};
 use serde_json::{Value, json};
 
+/// The folder of the conversations here.
+const FOLDER: &str = "/work";
+
+/// A chat that has no rule: the caller is asked for everything.
 fn chat(cli: Cli) -> Session {
-    let conversation = Conversation {
-        resume: None,
-        instructions: None,
-        model: None,
-        effort: None,
-        permissions: Permissions::Ask,
-    };
-    Session::new(cli, Mode::Chat, &conversation)
+    Session::new(cli, Mode::Chat, &Conversation::default(), Path::new(FOLDER))
 }
 
 /// The messages in bytes that a session wrote.
@@ -364,14 +365,9 @@ fn what_antigravity_sends_in_pieces_comes_whole_and_in_order() {
 /// since the program reads its answers there.
 #[test]
 fn a_one_shot_run_over_a_chat_denies_what_is_asked_and_ends_its_input_with_the_turn() {
-    let conversation = Conversation {
-        resume: None,
-        instructions: None,
-        model: None,
-        effort: None,
-        permissions: Permissions::Ask,
-    };
-    let mut session = Session::new(Cli::Antigravity, Mode::OneShot, &conversation);
+    let conversation = Conversation::default();
+    let folder = Path::new(FOLDER);
+    let mut session = Session::new(Cli::Antigravity, Mode::OneShot, &conversation, folder);
     assert!(session.message("prompt").is_empty());
     let turn = &open_antigravity(&mut session)[0];
     assert_eq!(turn["method"], "session/prompt");
@@ -395,123 +391,318 @@ fn a_one_shot_run_over_a_chat_denies_what_is_asked_and_ends_its_input_with_the_t
     assert!(session.done_writing());
 }
 
-/// Allowing a request from now on takes what each CLI offers for that, and
-/// is a plain allow where it offers nothing of the kind.
+/// Allowing a request from now on allows the same action for the rest of
+/// the session: it is not asked again. Each CLI is given its plain allow,
+/// and never one of its own that would outlast the run.
 #[test]
-fn allowing_from_now_on_takes_what_each_cli_offers_for_it() {
-    // Claude Code suggests rules, and where to keep each. They are taken
-    // for this run, and none for a file of settings.
+fn allowing_from_now_on_allows_the_same_action_without_asking() {
     let mut session = chat(Cli::ClaudeCode);
-    let ask = |id: &str, suggestions: Value| {
+    let ask = |id: &str, command: &str| {
         let request = json!({
             "subtype": "can_use_tool",
             "tool_name": "Bash",
-            "input": {"command": "echo hi"},
-            "permission_suggestions": suggestions,
+            "input": {"command": command},
+            "permission_suggestions": [{"type": "addRules", "destination": "localSettings"}],
         });
         json!({"type": "control_request", "request_id": id, "request": request})
     };
-    let rule = |kept: &str| json!({"type": "addRules", "behavior": "allow", "destination": kept});
-    let suggestions = json!([rule("localSettings"), rule("userSettings")]);
-    for (id, suggestions, kept) in [
-        (
-            "a",
-            suggestions,
-            Some(json!([rule("session"), rule("session")])),
-        ),
-        ("b", Value::Null, None),
-    ] {
-        read(&mut session, ask(id, suggestions));
-        let answer = messages(&session.answer(id, Decision::AllowAlways));
-        let mut expected = json!({"behavior": "allow", "updatedInput": {"command": "echo hi"}});
-        if let Some(kept) = kept {
-            expected["updatedPermissions"] = kept;
-        }
-        assert_eq!(answer[0]["response"]["response"], expected, "{id}");
-    }
+    read(&mut session, ask("a", "echo hi"));
+    let answer = messages(&session.answer("a", Decision::AllowAlways));
+    let allowed = json!({"behavior": "allow", "updatedInput": {"command": "echo hi"}});
+    assert_eq!(answer[0]["response"]["response"], allowed);
+    let (events, replies) = read(&mut session, ask("b", "echo hi"));
+    assert_eq!(events, []);
+    assert_eq!(replies[0]["response"]["response"], allowed);
+    let (events, replies) = read(&mut session, ask("c", "echo ho"));
+    assert_eq!((asks(&events), replies), (vec!["c"], vec![]));
 
-    // Codex offers decisions with each request. The one for the session is
-    // taken. The one with a rule for the commands of this kind never is:
-    // Codex writes that rule to its settings, where it outlasts the run.
     let mut session = chat(Cli::Codex);
     session.opening();
-    let rule = json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["ls"]}});
-    for (id, offered, taken) in [
-        (1, json!(["accept", rule, "cancel"]), json!("accept")),
-        (
-            2,
-            json!(["accept", rule, "acceptForSession"]),
-            json!("acceptForSession"),
-        ),
-        (3, json!(["accept", "decline"]), json!("accept")),
-        (4, Value::Null, json!("accept")),
-    ] {
-        let method = "item/commandExecution/requestApproval";
-        let params = json!({"availableDecisions": offered});
-        read(
-            &mut session,
-            json!({"id": id, "method": method, "params": params}),
-        );
-        let answer = messages(&session.answer(&id.to_string(), Decision::AllowAlways));
-        assert_eq!(answer, [json!({"id": id, "result": {"decision": taken}})]);
-    }
+    let method = "item/commandExecution/requestApproval";
+    let params = json!({"command": "ls", "availableDecisions": ["accept", "acceptForSession"]});
+    read(
+        &mut session,
+        json!({"id": 1, "method": method, "params": params}),
+    );
+    assert_eq!(
+        messages(&session.answer("1", Decision::AllowAlways)),
+        [json!({"id": 1, "result": {"decision": "accept"}})]
+    );
 
-    // Antigravity offers options, each of a kind.
     let mut session = chat(Cli::Antigravity);
     open_antigravity(&mut session);
-    for (id, kinds, taken) in [
-        (
-            7,
-            &["allow_once", "allow_always", "reject_once"][..],
-            "the-allow_always",
-        ),
-        (8, &["allow_once", "reject_once"][..], "the-allow_once"),
-    ] {
-        read(&mut session, ask_antigravity(json!(id), kinds));
-        let answer = messages(&session.answer(&id.to_string(), Decision::AllowAlways));
-        let outcome = json!({"outcome": "selected", "optionId": taken});
-        assert_eq!(answer[0]["result"]["outcome"], outcome, "{id}");
+    let kinds = ["allow_once", "allow_always", "reject_once"];
+    read(&mut session, ask_antigravity(json!(7), &kinds));
+    let answer = messages(&session.answer("7", Decision::AllowAlways));
+    let once = json!({"outcome": "selected", "optionId": "the-allow_once"});
+    assert_eq!(answer[0]["result"]["outcome"], once);
+
+    // An action that names nothing would stand for all of its kind: it is
+    // allowed this once, and asked again.
+    let mut session = chat(Cli::Acp);
+    open_acp(&mut session);
+    let ask = |id: u64, call: Value| {
+        let options = json!([{"optionId": "once", "kind": "allow_once"}]);
+        let params = json!({"sessionId": "s", "toolCall": call, "options": options});
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": params})
+    };
+    let unnamed = [
+        json!({"toolCallId": "t", "kind": "execute", "rawInput": {"CommandLine": "ls"}}),
+        json!({"toolCallId": "t", "kind": "other", "title": "draw"}),
+    ];
+    for (id, call) in unnamed.into_iter().enumerate() {
+        let id = id as u64 * 2;
+        read(&mut session, ask(id, call.clone()));
+        session.answer(&id.to_string(), Decision::AllowAlways);
+        let (events, _) = read(&mut session, ask(id + 1, call));
+        assert_eq!(asks(&events), [(id + 1).to_string()]);
     }
 }
 
-/// The level between asking and everything is, for each CLI and each way
-/// to use it, the setting that the CLI has for it.
+/// Each CLI is set to ask before everything, whatever the permissions, and
+/// to search the web only when they allow it.
 #[test]
-fn the_level_between_asking_and_everything_is_the_one_of_each_cli() {
-    let edits = Conversation {
-        permissions: Permissions::Edits,
-        ..Conversation::default()
+fn each_cli_is_set_to_ask_before_everything() {
+    let session = |cli, search| {
+        let permissions = Permissions::Restricted {
+            rules: Vec::new(),
+            search,
+        };
+        let conversation = Conversation {
+            permissions,
+            ..Conversation::default()
+        };
+        Session::new(cli, Mode::OneShot, &conversation, Path::new(FOLDER))
     };
-    let arguments = |cli, mode| Session::new(cli, mode, &edits).arguments().to_vec();
-    let has = |arguments: &[String], argument: &str| arguments.iter().any(|one| one == argument);
 
-    let one_shot = arguments(Cli::ClaudeCode, Mode::OneShot);
-    assert!(has(&one_shot, "--permission-mode=acceptEdits"));
-    assert!(!has(&one_shot, "--permission-prompt-tool=stdio"));
-    let chatting = arguments(Cli::ClaudeCode, Mode::Chat);
-    assert!(has(&chatting, "--permission-mode=acceptEdits"));
-    assert!(has(&chatting, "--permission-prompt-tool=stdio"));
+    // Claude Code: a rule that asks before any tool, the program asks the
+    // session, and the settings of the folder are not loaded.
+    let claude = session(Cli::ClaudeCode, false);
+    for argument in [
+        r#"--settings={"permissions":{"ask":["*"]}}"#,
+        "--setting-sources=user",
+        "--permission-prompt-tool=stdio",
+    ] {
+        let given = claude.arguments().iter().any(|given| given == argument);
+        assert!(given, "{argument}");
+    }
+    assert!(claude.files().is_empty());
 
-    let thread = |mode| {
-        let opening = messages(&Session::new(Cli::Codex, mode, &edits).opening());
+    // Codex: its policy for a folder it does not trust, and no sandbox.
+    let thread = |search| {
+        let opening = messages(&session(Cli::Codex, search).opening());
         let thread = opening
             .into_iter()
             .find(|message| message["method"] == "thread/start");
-        let params = &thread.expect("the thread is opened")["params"];
-        (params["approvalPolicy"].clone(), params["sandbox"].clone())
+        thread.expect("the thread is opened")["params"].clone()
     };
-    // Nobody answers a one-shot run, so Codex asks nothing there.
-    let writes = json!("workspace-write");
-    assert_eq!(thread(Mode::OneShot), (json!("never"), writes.clone()));
-    assert_eq!(thread(Mode::Chat), (json!("on-request"), writes));
+    let params = thread(false);
+    assert_eq!(params["approvalPolicy"], "untrusted");
+    assert_eq!(params["sandbox"], "danger-full-access");
+    assert_eq!(params["config"]["web_search"], "disabled");
+    assert_eq!(thread(true)["config"], Value::Null);
 
-    let mut session = Session::new(Cli::Antigravity, Mode::Chat, &edits);
-    let opening = messages(&session.opening());
-    let opened = json!({"jsonrpc": "2.0", "id": opening[1]["id"], "result": {"sessionId": "s"}});
-    let (_, settings) = read(&mut session, opened);
+    // Antigravity: files of its home folder, with a hook that stops every
+    // search.
+    let files = |search| {
+        let session = session(Cli::Antigravity, search);
+        let files = session.files().iter().map(|(path, content)| {
+            let content: Value = serde_json::from_slice(content).unwrap();
+            (path.to_str().unwrap().to_owned(), content)
+        });
+        files.collect::<Vec<_>>()
+    };
+    let denied = files(false);
+    let settings = ".gemini/antigravity-cli/settings.json";
     assert_eq!(
-        settings[0]["params"],
-        json!({"sessionId": "s", "configId": "mode", "value": "accept-edits"})
+        denied[0],
+        (settings.to_owned(), json!({"toolPermission": "strict"}))
+    );
+    assert_eq!(denied[1].0, ".gemini/config/hooks.json");
+    let hook = &denied[1].1["no-web-search"]["PreToolUse"][0];
+    assert_eq!(hook["matcher"], "search_web");
+    let command = hook["hooks"][0]["command"].as_str().unwrap();
+    let said = command
+        .strip_prefix("echo '")
+        .and_then(|said| said.strip_suffix('\''));
+    let said: Value = serde_json::from_str(said.unwrap()).unwrap();
+    assert_eq!(said["decision"], "deny");
+    assert_eq!(files(true)[1].1, json!({}));
+}
+
+/// What the rules allow or deny is answered at once, by the action that each
+/// CLI's request stands for, and only the rest is asked. A tool that acts on
+/// nothing outside the conversation is allowed whatever the rules.
+#[test]
+fn the_rules_answer_each_cli_by_the_action_it_asks_for() {
+    let rule = |covers, decision| Rule { covers, decision };
+    let git_status = vec!["git".to_owned(), "status".to_owned()];
+    let permissions = Permissions::Restricted {
+        rules: vec![
+            rule(Covers::Read(Some(".".into())), Ruling::Allow),
+            rule(Covers::Read(Some("secrets".into())), Ruling::Deny),
+            rule(Covers::Write(Some("secrets".into())), Ruling::Deny),
+            rule(Covers::Command(Some(git_status)), Ruling::Allow),
+        ],
+        search: false,
+    };
+    let conversation = Conversation {
+        permissions,
+        ..Conversation::default()
+    };
+    let session = |cli| Session::new(cli, Mode::Chat, &conversation, Path::new(FOLDER));
+    // Reads a request, and checks that it is answered at once with this,
+    // or asked when nothing is expected.
+    let check = |session: &mut Session, request: Value, answered: Option<Value>| {
+        let (events, replies) = read(session, request.clone());
+        match answered {
+            Some(answer) => {
+                assert_eq!(events, [], "{request}");
+                assert_eq!(replies, [answer], "{request}");
+            }
+            None => {
+                assert_eq!(asks(&events).len(), 1, "{request}");
+                assert_eq!(replies, Vec::<Value>::new(), "{request}");
+            }
+        }
+    };
+
+    let mut claude = session(Cli::ClaudeCode);
+    let ask = |id: &str, tool: &str, input: Value| {
+        let request = json!({"subtype": "can_use_tool", "tool_name": tool, "input": input});
+        json!({"type": "control_request", "request_id": id, "request": request})
+    };
+    let answer = |id: &str, behavior: &str, input: Value| {
+        let mut response = json!({"behavior": behavior});
+        match behavior {
+            "allow" => response["updatedInput"] = input,
+            _ => response["message"] = json!("This action was denied."),
+        }
+        let response = json!({"subtype": "success", "request_id": id, "response": response});
+        Some(json!({"type": "control_response", "response": response}))
+    };
+    for (id, tool, input, behavior) in [
+        (
+            "a",
+            "Read",
+            json!({"file_path": "/work/notes.md"}),
+            Some("allow"),
+        ),
+        (
+            "b",
+            "Read",
+            json!({"file_path": "/work/secrets/key"}),
+            Some("deny"),
+        ),
+        ("c", "Grep", json!({"pattern": "key"}), Some("deny")),
+        (
+            "d",
+            "Bash",
+            json!({"command": "git status --short"}),
+            Some("allow"),
+        ),
+        (
+            "e",
+            "Bash",
+            json!({"command": "git status && rm -r build"}),
+            None,
+        ),
+        ("f", "WebSearch", json!({"query": "plover"}), Some("deny")),
+        (
+            "g",
+            "ToolSearch",
+            json!({"query": "select:WebFetch"}),
+            Some("allow"),
+        ),
+        ("h", "Write", json!({"file_path": "/work/notes.md"}), None),
+        ("i", "mcp__docs__search", json!({}), None),
+    ] {
+        let answered = behavior.and_then(|behavior| answer(id, behavior, input.clone()));
+        check(&mut claude, ask(id, tool, input), answered);
+    }
+
+    let mut codex = session(Cli::Codex);
+    codex.opening();
+    let change =
+        json!({"type": "fileChange", "id": "i1", "changes": [{"path": "/work/secrets/key"}]});
+    read(
+        &mut codex,
+        json!({"method": "item/started", "params": {"item": change}}),
+    );
+    let ask = |id: u64, method: &str, params: Value| json!({"id": id, "method": method, "params": params});
+    let decided =
+        |id: u64, decision: &str| Some(json!({"id": id, "result": {"decision": decision}}));
+    let command = "item/commandExecution/requestApproval";
+    let shell = |line: &str| json!({"command": format!("/usr/bin/zsh -lc '{line}'")});
+    check(
+        &mut codex,
+        ask(1, command, shell("git status")),
+        decided(1, "accept"),
+    );
+    check(&mut codex, ask(2, command, shell("git push")), None);
+    let changes = ask(
+        3,
+        "item/fileChange/requestApproval",
+        json!({"itemId": "i1"}),
+    );
+    check(&mut codex, changes, decided(3, "decline"));
+
+    let mut antigravity = session(Cli::Antigravity);
+    open_antigravity(&mut antigravity);
+    let ask = |id: u64, call: Value| {
+        let options = json!([
+            {"optionId": "once", "kind": "allow_once"},
+            {"optionId": "no", "kind": "reject_once"},
+        ]);
+        let params = json!({"sessionId": "s", "toolCall": call, "options": options});
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": params})
+    };
+    let chosen = |id: u64, option: &str| {
+        let outcome = json!({"outcome": "selected", "optionId": option});
+        Some(json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": outcome}}))
+    };
+    let named =
+        |name: &str, input: Value| json!({"toolCallId": "t", "name": name, "rawInput": input});
+    let command = named("run_command", json!({"CommandLine": "git status"}));
+    check(&mut antigravity, ask(1, command), chosen(1, "once"));
+    let secret = named("read_file", json!({"Path": "/work/secrets/key"}));
+    check(&mut antigravity, ask(2, secret), chosen(2, "no"));
+    let subagent = named("invoke_subagent", json!({}));
+    check(&mut antigravity, ask(3, subagent), chosen(3, "once"));
+    let image = json!({"toolCallId": "t", "name": "generate_image", "kind": "other"});
+    check(&mut antigravity, ask(4, image), None);
+
+    // An agent known by its protocol alone: by the kind that it names, and
+    // the places and the command that it gives.
+    let mut acp = session(Cli::Acp);
+    open_acp(&mut acp);
+    let call = |kind: &str, more: Value| {
+        let mut call = json!({"toolCallId": "t", "kind": kind, "title": "something"});
+        call.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        call
+    };
+    let place = |path: &str| json!({"locations": [{"path": path}]});
+    check(
+        &mut acp,
+        ask(1, call("read", place("/work/a"))),
+        chosen(1, "once"),
+    );
+    check(
+        &mut acp,
+        ask(2, call("edit", place("/work/secrets/a"))),
+        chosen(2, "no"),
+    );
+    let status = json!({"rawInput": {"command": "git status"}});
+    check(&mut acp, ask(3, call("execute", status)), chosen(3, "once"));
+    // What it does not say is asked.
+    check(&mut acp, ask(4, call("execute", json!({}))), None);
+    check(&mut acp, ask(5, call("read", json!({}))), None);
+    check(
+        &mut acp,
+        ask(6, call("think", json!({}))),
+        chosen(6, "once"),
     );
 }
 
@@ -549,7 +740,8 @@ fn an_agent_known_by_its_protocol_gets_what_the_protocol_names() {
         effort: Some("high".into()),
         ..Conversation::default()
     };
-    let mut session = Session::new(Cli::Acp, Mode::Chat, &conversation);
+    let folder = Path::new(FOLDER);
+    let mut session = Session::new(Cli::Acp, Mode::Chat, &conversation, folder);
     assert!(session.arguments().is_empty());
     assert!(session.message("hello").is_empty());
     let (settings, released) = open_acp(&mut session);
@@ -569,7 +761,7 @@ fn an_agent_known_by_its_protocol_gets_what_the_protocol_names() {
         resume: Some("s".into()),
         ..conversation
     };
-    let mut session = Session::new(Cli::Acp, Mode::Chat, &resumed);
+    let mut session = Session::new(Cli::Acp, Mode::Chat, &resumed, folder);
     let opening = messages(&session.opening());
     let opened = json!({"jsonrpc": "2.0", "id": opening[1]["id"], "result": {}});
     let (_, settings) = read(&mut session, opened);
@@ -580,52 +772,4 @@ fn an_agent_known_by_its_protocol_gets_what_the_protocol_names() {
         );
     }
     assert_eq!(said(&messages(&session.message("hello"))[0]), "hello");
-}
-
-/// Such an agent has no setting that the library knows for what it may do
-/// without asking, so the session does it: it allows by itself what the
-/// level of the conversation covers, by the kind of what the agent wants to
-/// do, and asks the caller for the rest.
-#[test]
-fn what_an_agent_known_by_its_protocol_may_do_is_allowed_as_it_asks() {
-    let ask = |id: u64, kind: &str| {
-        let options = json!([
-            {"optionId": "always", "kind": "allow_always"},
-            {"optionId": "once", "kind": "allow_once"},
-            {"optionId": "no", "kind": "reject_once"},
-        ]);
-        let call = json!({"toolCallId": "call", "kind": kind, "title": "something"});
-        let params = json!({"sessionId": "s", "toolCall": call, "options": options});
-        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": params})
-    };
-    let in_the_folder = ["read", "search", "edit", "delete", "move"];
-    let beyond = ["execute", "fetch", "think", "other", ""];
-    for (level, allowed) in [
-        (Permissions::Ask, &[][..]),
-        (Permissions::Edits, &in_the_folder[..]),
-        (
-            Permissions::Everything,
-            &[in_the_folder, beyond].concat()[..],
-        ),
-    ] {
-        let conversation = Conversation {
-            permissions: level,
-            ..Conversation::default()
-        };
-        let mut session = Session::new(Cli::Acp, Mode::Chat, &conversation);
-        // No setting stands for the level.
-        assert_eq!(open_acp(&mut session).0, []);
-        for (id, kind) in in_the_folder.iter().chain(&beyond).enumerate() {
-            let (events, replies) = read(&mut session, ask(id as u64, kind));
-            if allowed.contains(kind) {
-                // For this once, and the caller is not asked.
-                let once = json!({"outcome": "selected", "optionId": "once"});
-                assert_eq!(replies[0]["result"]["outcome"], once, "{level:?} {kind}");
-                assert_eq!(events, [], "{level:?} {kind}");
-            } else {
-                assert_eq!(asks(&events), [id.to_string()], "{level:?} {kind}");
-                assert_eq!(replies, [json!(null); 0], "{level:?} {kind}");
-            }
-        }
-    }
 }

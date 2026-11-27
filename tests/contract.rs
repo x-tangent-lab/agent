@@ -11,13 +11,14 @@
 //!
 //! `AGENT_CLAUDE`, `AGENT_CODEX` and `AGENT_ANTIGRAVITY` name the binaries to
 //! check, in place of the `claude`, the `codex` and the `agy` of the `PATH`.
-//! `AGENT_RECORD` names a folder
-//! to keep each exchange in: a line starts with `!` for what was asked of the
-//! session, with `>` for what the session wrote, and with `<` for what the
-//! program wrote.
+//! `AGENT_ANTIGRAVITY_HOME` names a home folder of Antigravity's own, which
+//! holds its login: the files that set it to ask take the place of the ones
+//! there. `AGENT_RECORD` names a folder to keep each exchange in: a line
+//! starts with `!` for what was asked of the session, with `>` for what the
+//! session wrote, and with `<` for what the program wrote.
 //!
-//! The agents run with [`Permissions::Ask`] only, so the guards of their
-//! CLIs stay on.
+//! The agents may read the files of their folder, and run commands in a
+//! one-shot run, where Codex reads with them. Everything else is asked.
 
 use std::env;
 use std::fs::{self, File};
@@ -28,7 +29,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use agent::{Cli, Conversation, Decision, End, Event, Mode, Permissions, Session};
+use agent::{
+    Cli, Conversation, Covers, Decision, End, Event, Mode, Permissions, Rule, Ruling, Session,
+};
 
 /// Instructions that are hard to pass whole: they hold quotes, a line
 /// break and a backslash.
@@ -74,22 +77,39 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
     fs::create_dir_all(&folder).unwrap();
     let cat = "The lighthouse keeper's cat is named Biscuit.\n";
     fs::write(folder.join("hello.txt"), cat).unwrap();
+    let reading = Rule {
+        covers: Covers::Read(Some(".".into())),
+        decision: Ruling::Allow,
+    };
     let new = Conversation {
         resume: None,
         instructions: Some(INSTRUCTIONS.to_owned()),
         model: Some(model.to_owned()),
         effort: Some("low".to_owned()),
-        permissions: Permissions::Ask,
+        permissions: Permissions::Restricted {
+            rules: vec![reading.clone()],
+            search: false,
+        },
+    };
+    let commanding = Rule {
+        covers: Covers::Command(None),
+        decision: Ruling::Allow,
+    };
+    let one_shot = Conversation {
+        permissions: Permissions::Restricted {
+            rules: vec![reading, commanding],
+            search: false,
+        },
+        ..new.clone()
     };
     let start = |mode: Mode, conversation: &Conversation, run: &str| {
         Program::start(cli, mode, conversation, &folder, &format!("{name}-{run}"))
     };
 
     // One prompt: the agent reads a file and follows the instructions.
-    let mut program = start(Mode::OneShot, &new, "one-shot");
-    // A one-shot run denies what the agent asks for, and a command is asked
-    // for, so the agent reads with its tool for files. Codex has none: it
-    // reads with a command, which it does not ask for in a one-shot run.
+    let mut program = start(Mode::OneShot, &one_shot, "one-shot");
+    // The agent reads with its tool for files. Codex has none: it reads
+    // with a command.
     let prompt = "Read the file hello.txt with your tool that reads a file, or with a \
         command if you have no such tool, then reply with the name of the cat and the secret \
         word.";
@@ -108,7 +128,8 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
     // its id.
     let kept = cli.needs().conversations;
     if !kept.is_empty() {
-        let home = PathBuf::from(env::var_os("HOME").expect("a home folder"));
+        let home = home(cli).or_else(|| env::var_os("HOME").map(PathBuf::from));
+        let home = home.expect("a home folder");
         assert!(
             holds(&home.join(kept), &id),
             "nothing in {kept} is named {id}"
@@ -118,7 +139,7 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
     // Another program goes on with the conversation.
     let resumed = Conversation {
         resume: Some(id.clone()),
-        ..new.clone()
+        ..one_shot.clone()
     };
     let mut program = start(Mode::OneShot, &resumed, "one-shot-resumed");
     let prompt = "What is the name of the cat? Answer with one word.";
@@ -173,6 +194,15 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
     assert!(program.end().success(), "{events:?}");
 
     fs::remove_dir_all(folder).unwrap();
+}
+
+/// The home folder of a CLI's own, for one that needs its files written
+/// there.
+fn home(cli: Cli) -> Option<PathBuf> {
+    match cli {
+        Cli::Antigravity => env::var_os("AGENT_ANTIGRAVITY_HOME").map(PathBuf::from),
+        _ => None,
+    }
 }
 
 /// The text the agent wrote.
@@ -242,7 +272,7 @@ impl Program {
         folder: &Path,
         name: &str,
     ) -> Program {
-        let session = Session::new(cli, mode, conversation);
+        let session = Session::new(cli, mode, conversation, folder);
         let (variable, usual) = match cli {
             Cli::ClaudeCode => ("AGENT_CLAUDE", "claude"),
             Cli::Codex => ("AGENT_CODEX", "codex"),
@@ -255,7 +285,17 @@ impl Program {
             _ => &[],
         };
         let binary = env::var(variable).unwrap_or_else(|_| usual.to_owned());
-        let mut child = Command::new(binary)
+        let mut command = Command::new(binary);
+        if !session.files().is_empty() {
+            let home = home(cli).expect("AGENT_ANTIGRAVITY_HOME names a home folder");
+            for (path, content) in session.files() {
+                let path = home.join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, content).unwrap();
+            }
+            command.env("HOME", home);
+        }
+        let mut child = command
             .args(session.arguments())
             .args(more)
             .current_dir(folder)

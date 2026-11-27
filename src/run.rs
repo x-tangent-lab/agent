@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
+use std::{env, fs};
 
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
@@ -44,6 +45,13 @@ pub struct Run {
     #[cfg_attr(feature = "serde", serde(default))]
     #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::read::folder"))]
     pub cwd: Option<PathBuf>,
+    /// The home folder of the program, which it gets as `HOME`, and where
+    /// the run writes the files that set it to ask before everything. A CLI
+    /// that needs such files needs one: they take the place of what was
+    /// there. `None` is the home folder of the caller.
+    #[cfg_attr(feature = "serde", serde(default))]
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::read::folder"))]
+    pub home: Option<PathBuf>,
     /// The one prompt of a one-shot run. `None` runs a chat: the program
     /// then takes what the caller asks for through a [`Speaker`].
     #[cfg_attr(feature = "serde", serde(default))]
@@ -125,20 +133,40 @@ impl Run {
             arguments: Vec::new(),
             env: BTreeMap::new(),
             cwd: None,
+            home: None,
             prompt: None,
             conversation: Conversation::default(),
         }
     }
 
-    /// Starts the program, with the arguments of its conversation and the
-    /// environment that keeps it from updating itself. Its standard error
-    /// is the caller's own.
+    /// Starts the program, with the arguments of its conversation, the
+    /// files of its home folder, and the environment that keeps it from
+    /// updating itself. Its standard error is the caller's own.
     pub fn start(&self) -> io::Result<(Speaker, Running)> {
         let mode = match self.prompt {
             Some(_) => Mode::OneShot,
             None => Mode::Chat,
         };
-        let mut session = Session::new(self.cli, mode, &self.conversation);
+        let here = env::current_dir()?;
+        let folder = self
+            .cwd
+            .as_ref()
+            .map_or_else(|| here.clone(), |cwd| here.join(cwd));
+        let mut session = Session::new(self.cli, mode, &self.conversation, &folder);
+        if !session.files().is_empty() {
+            let Some(home) = &self.home else {
+                let needs = "needs a home folder of its own, where its settings take the place of \
+                    the ones there";
+                return Err(io::Error::other(format!("{:?} {needs}", self.cli)));
+            };
+            for (path, content) in session.files() {
+                let path = home.join(path);
+                if let Some(folder) = path.parent() {
+                    fs::create_dir_all(folder)?;
+                }
+                fs::write(path, content)?;
+            }
+        }
         let (stopped, stop) = pipe()?;
         let (woken, wake) = pipe()?;
         never_wait(&woken)?;
@@ -170,6 +198,9 @@ impl Run {
             .stdout(Stdio::piped());
         if let Some(cwd) = &self.cwd {
             program.current_dir(cwd);
+        }
+        if let Some(home) = &self.home {
+            program.env("HOME", home);
         }
         let mut group = Group::start(&mut program)?;
         let (ended, input, output) = match watch(&mut group.program) {

@@ -1,15 +1,15 @@
-//! Codex: its app server, `codex app-server`, and the JSON-RPC messages of
-//! a chat there, one per line.
+//! Codex: its app server, `codex app-server`, the JSON-RPC messages of a
+//! chat there, one per line, and the actions its requests stand for.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::mem::take;
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
 use crate::json::text;
-use crate::{
-    Chat, Conversation, Counts, Decision, End, Event, Limit, Mode, Needs, Permissions, Usage,
-};
+use crate::rules::plain;
+use crate::{Action, Chat, Conversation, Counts, End, Event, Limit, Needs, Setup, Usage};
 
 /// What its program needs around it.
 pub(crate) const NEEDS: Needs = Needs {
@@ -23,12 +23,9 @@ pub(crate) const NEEDS: Needs = Needs {
 /// The arguments of a run, and how to speak with its program. What the
 /// conversation is opened with goes in the opening messages, so the
 /// arguments hold none of it.
-pub(crate) fn session(
-    mode: Mode,
-    conversation: &Conversation,
-) -> (Vec<String>, Box<dyn Chat + Send>) {
+pub(crate) fn session(conversation: &Conversation) -> Setup {
     let chat = Threaded {
-        open: open(mode, conversation),
+        open: open(conversation),
         thread: None,
         turn: None,
         waiting: Vec::new(),
@@ -39,7 +36,11 @@ pub(crate) fn session(
         asked: HashMap::new(),
         items: Items::default(),
     };
-    (vec!["app-server".to_owned()], Box::new(chat))
+    Setup {
+        arguments: vec!["app-server".to_owned()],
+        files: Vec::new(),
+        chat: Box::new(chat),
+    }
 }
 
 /// The id of the request that starts the exchange.
@@ -48,31 +49,28 @@ const INITIALIZE: u64 = 0;
 const OPEN: u64 = 1;
 
 /// The request that opens the thread of a conversation, new or resumed.
-fn open(mode: Mode, conversation: &Conversation) -> Value {
-    let (approval, sandbox) = match (mode, conversation.permissions) {
-        // Codex asks before any command or change it does not know as
-        // safe, and what it runs may only write in the folder.
-        (Mode::Chat, Permissions::Ask) => ("untrusted", "workspace-write"),
-        // Codex asks when it wants to go beyond the folder, and no more
-        // for what stays in it.
-        (Mode::Chat, Permissions::Edits) => ("on-request", "workspace-write"),
-        // No one answers a one-shot run, so Codex asks nothing there: its
-        // sandbox alone decides what the agent may do. What it runs may
-        // write nothing.
-        (Mode::OneShot, Permissions::Ask) => ("never", "read-only"),
-        // What it runs may write in the folder, and nowhere else.
-        (Mode::OneShot, Permissions::Edits) => ("never", "workspace-write"),
-        (_, Permissions::Everything) => ("never", "danger-full-access"),
-    };
-    let mut params = json!({"approvalPolicy": approval, "sandbox": sandbox});
+fn open(conversation: &Conversation) -> Value {
+    // Codex asks before every command, reads included, and before every
+    // change of a file, unless one of its own rules allows it: with no such
+    // rule, nothing. Its sandbox is off, so that what is allowed does all
+    // it does.
+    let mut params = json!({"approvalPolicy": "untrusted", "sandbox": "danger-full-access"});
+    let mut config = serde_json::Map::new();
+    // It never asks before a search of the web: it searches, or cannot.
+    if !conversation.permissions.search() {
+        config.insert("web_search".to_owned(), json!("disabled"));
+    }
+    if let Some(effort) = &conversation.effort {
+        config.insert("model_reasoning_effort".to_owned(), json!(effort));
+    }
+    if !config.is_empty() {
+        params["config"] = Value::Object(config);
+    }
     if let Some(instructions) = &conversation.instructions {
         params["developerInstructions"] = json!(instructions);
     }
     if let Some(model) = &conversation.model {
         params["model"] = json!(model);
-    }
-    if let Some(effort) = &conversation.effort {
-        params["config"] = json!({"model_reasoning_effort": effort});
     }
     let method = match &conversation.resume {
         Some(id) => {
@@ -220,20 +218,47 @@ impl Threaded {
         }
     }
 
-    /// Reads a request of the server.
+    /// Reads a request of the server: one for a permission, which names its
+    /// action, or one that is refused at once.
     fn hear_request(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>) {
-        let (id, method) = (&message["id"], text(message, "method"));
-        let tool = method
-            .strip_prefix("item/")
-            .and_then(|method| method.strip_suffix("/requestApproval"));
-        match tool {
-            Some(tool) => {
-                let request = (id.clone(), method.to_owned(), message["params"].clone());
+        let (id, method, params) = (&message["id"], text(message, "method"), &message["params"]);
+        let action = match method {
+            "item/commandExecution/requestApproval" => match text(params, "kind") {
+                // Input for a program that a command started, which does
+                // with it what it does.
+                "writeStdin" => Some(Action::Other("writeStdin".to_owned())),
+                _ => Some(Action::Command(script(text(params, "command")))),
+            },
+            "item/fileChange/requestApproval" => {
+                Some(Action::Write(self.items.changed(text(params, "itemId"))))
+            }
+            "item/permissions/requestApproval" => Some(Action::Other("permissions".to_owned())),
+            // Codex asks before a tool of an MCP server as the server would
+            // ask its user.
+            "mcpServer/elicitation/request"
+                if text(&params["_meta"], "codex_approval_kind") == "mcp_tool_call" =>
+            {
+                let server = text(params, "serverName");
+                Some(Action::Mcp {
+                    server: server.to_owned(),
+                    tool: self.items.tool_of(server),
+                })
+            }
+            _ => None,
+        };
+        match action {
+            Some(action) => {
+                let request = (id.clone(), method.to_owned(), params.clone());
                 self.asked.insert(id.to_string(), request);
+                let tool = method
+                    .strip_prefix("item/")
+                    .and_then(|method| method.strip_suffix("/requestApproval"))
+                    .unwrap_or("mcpToolCall");
                 events.push(Event::Permission {
                     id: id.to_string(),
+                    action,
                     tool: tool.to_owned(),
-                    input: message["params"].clone(),
+                    input: params.clone(),
                 });
             }
             None => {
@@ -246,20 +271,16 @@ impl Threaded {
     }
 }
 
-/// The decision that allows a request and what is like it for the rest of
-/// the session, when Codex offers it for this request. Otherwise the one
-/// that allows this request alone.
-///
-/// Codex may also offer to allow with a rule for the commands of this
-/// kind. That rule is written to the settings of Codex, where it outlasts
-/// the program, so it is never taken.
-fn lasting(request: &Value) -> &'static str {
-    let offered = request["availableDecisions"].as_array();
-    let for_the_session = |decision: &Value| *decision == "acceptForSession";
-    if offered.into_iter().flatten().any(for_the_session) {
-        "acceptForSession"
-    } else {
-        "accept"
+/// The command line that the agent wrote, which Codex gives to a shell as
+/// `<shell> -lc '<line>'`.
+fn script(command: &str) -> String {
+    let shell =
+        |program: &str| ["bash", "sh", "zsh"].contains(&program.rsplit('/').next().unwrap_or(""));
+    match plain(command).as_deref() {
+        Some([program, flag, line]) if shell(program) && ["-c", "-lc"].contains(&flag.as_str()) => {
+            line.clone()
+        }
+        _ => command.to_owned(),
     }
 }
 
@@ -291,23 +312,25 @@ impl Chat for Threaded {
         }
     }
 
-    fn answer(&mut self, request: &str, decision: Decision) -> Vec<Value> {
+    fn answer(&mut self, request: &str, allow: bool) -> Vec<Value> {
         let Some((id, method, params)) = self.asked.remove(request) else {
             return Vec::new();
         };
-        let result = match (method.as_str(), decision) {
+        let result = match method.as_str() {
             // The agent asks for permissions that last, and gets them for
             // the turn, or none.
-            ("item/permissions/requestApproval", decision) => {
-                let granted = match decision {
-                    Decision::Allow | Decision::AllowAlways => params["permissions"].clone(),
-                    Decision::Deny => json!({}),
+            "item/permissions/requestApproval" => {
+                let granted = if allow {
+                    params["permissions"].clone()
+                } else {
+                    json!({})
                 };
                 json!({"permissions": granted, "scope": "turn"})
             }
-            (_, Decision::Allow) => json!({"decision": "accept"}),
-            (_, Decision::AllowAlways) => json!({"decision": lasting(&params)}),
-            (_, Decision::Deny) => json!({"decision": "decline"}),
+            "mcpServer/elicitation/request" if allow => json!({"action": "accept", "content": {}}),
+            "mcpServer/elicitation/request" => json!({"action": "decline", "content": null}),
+            _ if allow => json!({"decision": "accept"}),
+            _ => json!({"decision": "decline"}),
         };
         vec![json!({"id": id, "result": result})]
     }
@@ -348,8 +371,8 @@ const TOOLS: [&str; 3] = ["commandExecution", "fileChange", "mcpToolCall"];
 /// The items of a conversation: what the agent says and does in a turn.
 #[derive(Default)]
 struct Items {
-    /// The ids of the tool uses that started and have not ended.
-    started: HashSet<String>,
+    /// The tool uses that started and have not ended, by id.
+    started: HashMap<String, Value>,
 }
 
 impl Items {
@@ -377,9 +400,9 @@ impl Items {
                 }
                 // Some tool uses are only told once complete.
                 let told = if complete {
-                    self.started.remove(id)
+                    self.started.remove(id).is_some()
                 } else {
-                    !self.started.insert(id.to_owned())
+                    self.started.insert(id.to_owned(), item.clone()).is_some()
                 };
                 if !told {
                     events.push(Event::ToolCall {
@@ -398,6 +421,30 @@ impl Items {
             }
         }
         true
+    }
+}
+
+impl Items {
+    /// The files that a change which has started touches.
+    fn changed(&self, item: &str) -> Vec<PathBuf> {
+        let changes = self
+            .started
+            .get(item)
+            .and_then(|item| item["changes"].as_array());
+        let paths = changes
+            .into_iter()
+            .flatten()
+            .map(|change| text(change, "path"));
+        paths.map(PathBuf::from).collect()
+    }
+
+    /// The tool of this MCP server whose use has started.
+    fn tool_of(&self, server: &str) -> String {
+        let of_server =
+            |item: &&Value| text(item, "type") == "mcpToolCall" && text(item, "server") == server;
+        let item = self.started.values().find(of_server);
+        item.map(|item| text(item, "tool").to_owned())
+            .unwrap_or_default()
     }
 }
 

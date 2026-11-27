@@ -6,11 +6,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::mem::take;
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
 use crate::json::text;
-use crate::{Chat, Conversation, Counts, Decision, End, Event, Needs, Permissions, Usage};
+use crate::{Action, Chat, Conversation, Counts, End, Event, Needs, Setup, Usage};
 
 /// What the protocol leaves to each agent.
 pub(crate) struct Agent {
@@ -23,10 +24,9 @@ pub(crate) struct Agent {
     /// Instructions that the first message of a new conversation starts
     /// with, for an agent that has no place of its own for them.
     pub preface: Option<String>,
-    /// What the session allows by itself among what the agent asks for,
-    /// for an agent that has no setting of its own for that:
-    /// [`Permissions::Ask`] allows nothing by itself.
-    pub allows: Permissions,
+    /// The action that a tool call of the agent stands for, or `None` for
+    /// one that acts on nothing outside the conversation.
+    pub action: fn(&Value) -> Option<Action>,
 }
 
 /// What the library knows that a program needs, of which it knows nothing
@@ -44,11 +44,11 @@ pub(crate) const NEEDS: Needs = Needs {
 ///
 /// What the protocol has a word for is used: a model and an effort are the
 /// options of a session that it names `model` and `thought_level`, which
-/// an agent that has none refuses. For the rest, the session does by itself
-/// what an agent of its own would be set to do: the instructions are the
-/// start of the first message, and what the agent may do without asking is
-/// allowed as it asks for it.
-pub(crate) fn session(conversation: &Conversation) -> (Vec<String>, Box<dyn Chat + Send>) {
+/// an agent that has none refuses. The instructions, which it has no place
+/// for, are the start of the first message. And it has no setting that
+/// makes an agent ask before everything: such an agent asks for what it
+/// asks for.
+pub(crate) fn session(conversation: &Conversation) -> Setup {
     let mut settings = Vec::new();
     if let Some(model) = &conversation.model {
         settings.push(("model", model.clone()));
@@ -63,9 +63,42 @@ pub(crate) fn session(conversation: &Conversation) -> (Vec<String>, Box<dyn Chat
         preface: (conversation.resume.is_none())
             .then(|| conversation.instructions.clone())
             .flatten(),
-        allows: conversation.permissions,
+        action,
     };
-    (Vec::new(), chat(conversation, agent))
+    Setup {
+        arguments: Vec::new(),
+        files: Vec::new(),
+        chat: chat(conversation, agent),
+    }
+}
+
+/// The action that a tool call stands for, by the kind that the protocol
+/// names and the places that the call gives. A call whose places or
+/// command the protocol does not say is asked as what it is.
+pub(crate) fn action(call: &Value) -> Option<Action> {
+    let locations = call["locations"].as_array().into_iter().flatten();
+    let places: Vec<PathBuf> = locations
+        .map(|place| PathBuf::from(text(place, "path")))
+        .collect();
+    let raw = input(call);
+    let other = || Action::Other(tool(call).to_owned());
+    Some(match (text(call, "kind"), places.first()) {
+        ("read", Some(place)) => Action::Read(place.clone()),
+        ("search", Some(place)) => Action::Look(place.clone()),
+        ("edit" | "delete" | "move", Some(_)) => Action::Write(places),
+        // A command or a URL that no field gives is one that no rule with
+        // a target covers.
+        ("execute", _) => Action::Command(match &raw["command"] {
+            Value::Array(words) => {
+                let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
+                words.join(" ")
+            }
+            command => command.as_str().unwrap_or_default().to_owned(),
+        }),
+        ("fetch", _) => Action::Fetch(text(raw, "url").to_owned()),
+        ("think", _) => return None,
+        _ => other(),
+    })
 }
 
 /// How to speak with the program of an agent, for a conversation.
@@ -74,7 +107,7 @@ pub(crate) fn chat(conversation: &Conversation, agent: Agent) -> Box<dyn Chat + 
         open: open(conversation, agent.meta),
         settings: agent.settings,
         preface: agent.preface,
-        allows: agent.allows,
+        action: agent.action,
         resumed: conversation.resume.clone(),
         session: None,
         unsettled: 0,
@@ -135,8 +168,8 @@ struct Sessions {
     settings: Vec<(&'static str, String)>,
     /// What the first message is to start with, until it is sent.
     preface: Option<String>,
-    /// What the session allows by itself among what the agent asks for.
-    allows: Permissions,
+    /// The action that a tool call of the agent stands for.
+    action: fn(&Value) -> Option<Action>,
     /// The id of the conversation that is resumed.
     resumed: Option<String>,
     /// The session, once it is open.
@@ -324,25 +357,18 @@ impl Sessions {
         let (id, params) = (&message["id"], &message["params"]);
         if text(message, "method") == "session/request_permission" {
             self.flush(events);
-            // What the session allows by itself is answered at once, and
-            // the caller is not asked: by the kind of what the agent wants
-            // to do, which the protocol names.
-            let kind = text(&params["toolCall"], "kind");
-            let by_itself = match self.allows {
-                Permissions::Ask => false,
-                Permissions::Edits => IN_THE_FOLDER.contains(&kind),
-                Permissions::Everything => true,
-            };
-            if by_itself {
-                replies.push(chosen(id, &params["options"], Decision::Allow));
+            let call = &params["toolCall"];
+            let Some(action) = (self.action)(call) else {
+                replies.push(chosen(id, &params["options"], true));
                 return;
-            }
+            };
             let asked = (id.clone(), params["options"].clone());
             self.asked.insert(id.to_string(), asked);
             events.push(Event::Permission {
                 id: id.to_string(),
-                tool: tool(&params["toolCall"]).to_owned(),
-                input: input(&params["toolCall"]).clone(),
+                action,
+                tool: tool(call).to_owned(),
+                input: input(call).clone(),
             });
         } else {
             // Without an answer, the program would wait for ever.
@@ -367,9 +393,9 @@ impl Chat for Sessions {
         messages
     }
 
-    fn answer(&mut self, request: &str, decision: Decision) -> Vec<Value> {
+    fn answer(&mut self, request: &str, allow: bool) -> Vec<Value> {
         match self.asked.remove(request) {
-            Some((id, options)) => vec![chosen(&id, &options, decision)],
+            Some((id, options)) => vec![chosen(&id, &options, allow)],
             None => Vec::new(),
         }
     }
@@ -403,25 +429,13 @@ impl Chat for Sessions {
     }
 }
 
-/// The kinds of thing an agent does that stay in its folder and run
-/// nothing, as the protocol names them: what the level between asking and
-/// everything allows.
-const IN_THE_FOLDER: [&str; 5] = ["read", "search", "edit", "delete", "move"];
-
 /// The answer to a request for a permission: the option, among the ones
-/// that the program offers, that a decision stands for.
-fn chosen(id: &Value, options: &Value, decision: Decision) -> Value {
-    // The option that holds for this once, and never one that would hold
-    // for ever when the caller did not say so. When it did, the one that
-    // holds from now on if there is one.
-    let wanted: &[&str] = match decision {
-        Decision::Allow => &["allow_once"],
-        Decision::AllowAlways => &["allow_always", "allow_once"],
-        Decision::Deny => &["reject_once"],
-    };
-    let options = || options.as_array().into_iter().flatten();
-    let of_kind = |kind: &&str| options().find(|option| text(option, "kind") == *kind);
-    let outcome = match wanted.iter().find_map(of_kind) {
+/// that the program offers, that allows it or denies it this once. One that
+/// would hold from now on is never taken: the agent would keep it.
+fn chosen(id: &Value, options: &Value, allow: bool) -> Value {
+    let wanted = if allow { "allow_once" } else { "reject_once" };
+    let mut options = options.as_array().into_iter().flatten();
+    let outcome = match options.find(|option| text(option, "kind") == wanted) {
         Some(option) => json!({"outcome": "selected", "optionId": option["optionId"]}),
         None => json!({"outcome": "cancelled"}),
     };
