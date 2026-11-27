@@ -55,13 +55,20 @@ An answer that allows from now on is what each CLI offers for the request it ans
 
 ## The command
 
-`agent run <file>` does a run from a TOML file. The file holds the description that the library is given, under the same names:
+`agent run` does a run from the description that follows it as a chain, which the `cli-support` crate reads: TOML files and operations on single keys, applied in order.
+
+```text
+agent run turn.toml
+agent run turn.toml prompt="Which planet is the largest?" conversation.model=haiku
+```
+
+The description holds what the library is given, under the same names:
 
 - `cli` is `claude-code`, `codex` or `antigravity`. Or it is `acp`, for a program that the library knows by the Agent Client Protocol alone: `arguments` then hold what makes the program speak it.
-- `program` is the program of that CLI: a path, or a name that is looked for where the system looks for programs.
+- `program` is the program of that CLI: a name, which is looked for where the system looks for programs, or a path. A path that has no root starts where it is written: at the folder of the file that gives it, or where the command is typed when an operation gives it.
 - `arguments` are arguments of the CLI's own, for what the library has no word for. They follow the ones that the library gives.
 - `[env]` holds variables to add to the environment of the command, which the program gets, or to give another value there.
-- `cwd` is the folder the program starts in, which is where the conversation takes place. Without it, that is the folder of the command.
+- `cwd` is the folder the program starts in, which is where the conversation takes place. Without it, that is the folder of the command. One that has no root starts where it is written, as `program` does.
 - `prompt` is the one prompt of a one-shot run. Without it, the run is a chat.
 - `[conversation]` holds `resume`, `instructions`, `model`, `effort` and `permissions`, which is `ask`, `edits` or `everything`. All can be left out, and the agent then asks.
 
@@ -90,7 +97,7 @@ In a chat, it reads what to ask of the agent on its input, one line of JSON for 
 
 A line that is not a request is said on the standard error, and the chat goes on. A one-shot run reads nothing.
 
-The command ends with the status of the program, with 128 plus the number of the signal that ended the program, as in a shell, and with 125 when it cannot run what the file describes. What the program writes on its standard error comes out on that of the command.
+The command ends with the status of the program, with 128 plus the number of the signal that ended the program, as in a shell, and with 125 when it cannot run what it is given. What the program writes on its standard error comes out on that of the command.
 
 ## What it does not do
 

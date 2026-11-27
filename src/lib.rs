@@ -5,6 +5,8 @@ mod antigravity;
 mod claude;
 mod codex;
 mod json;
+#[cfg(feature = "serde")]
+mod read;
 mod run;
 
 use serde_json::Value;

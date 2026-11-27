@@ -165,20 +165,25 @@ fn a_command_that_is_killed_leaves_nothing_behind() {
 
 /// What the library has no word for passes through: arguments of the CLI's
 /// own follow the ones of the library, and the program gets the variables
-/// and the folder that the file names.
+/// and the folder that the description names. The description is what a
+/// file and operations leave together, and each path starts where it is
+/// written: at the folder of the file, or where the command is typed.
 #[test]
-fn arguments_variables_and_a_folder_of_the_file_reach_the_program() {
-    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/stand-in/claude");
+fn arguments_variables_and_a_folder_of_the_description_reach_the_program() {
     let folder = fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let text = format!(
-        "cli = \"claude-code\"\nprogram = \"{}\"\narguments = [\"--say=extra\"]\n\
-         cwd = \"{}\"\nprompt = \"where?\"\n\n[env]\nSTAND_IN = \"set\"\n",
-        program.display(),
-        folder.display()
-    );
+    // The file gives the folder, which starts where the file is. The rest
+    // comes as operations, where a path starts where the command is typed.
+    let text = "cli = \"claude-code\"\ncwd = \".\"\n\n[env]\nSTAND_IN = \"of the file\"\n";
     let command = Command::new(env!("CARGO_BIN_EXE_agent"))
         .arg("run")
-        .arg(written("around", &text))
+        .arg(written("around", text))
+        .args([
+            "program=tests/stand-in/claude",
+            "arguments=[\"--say=extra\"]",
+            "prompt=where?",
+            "~env.STAND_IN=set",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .stdin(Stdio::null())
         .env("STAND_IN", "of the caller")
         .output()

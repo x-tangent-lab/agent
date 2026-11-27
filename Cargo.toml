@@ -9,9 +9,10 @@ description = "Speak to the CLI of a coding agent through one interface."
 default = ["command"]
 # A run can be read from data, and what it is asked and what it tells can
 # be read and written as data.
-serde = ["dep:serde"]
-# The `agent` command, which runs what a TOML file describes.
-command = ["serde", "dep:cli-support"]
+serde = ["dep:cli-support", "dep:serde"]
+# The `agent` command, which runs what its chain of files and operations
+# describes.
+command = ["serde", "cli-support/chain"]
 
 [[bin]]
 name = "agent"
@@ -28,7 +29,7 @@ name = "readme"
 required-features = ["command"]
 
 [dependencies]
-cli-support = { path = "../cli-support", optional = true }
+cli-support = { path = "../cli-support", default-features = false, optional = true }
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true }

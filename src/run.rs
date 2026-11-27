@@ -29,6 +29,7 @@ pub struct Run {
     pub cli: Cli,
     /// The program of the CLI: a path, or a name that is looked for where
     /// the system looks for programs.
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::read::program"))]
     pub program: PathBuf,
     /// Arguments of the CLI's own, for what the library has no word for.
     /// They follow the ones that the library gives.
@@ -41,6 +42,7 @@ pub struct Run {
     /// The folder the program starts in, which is where the conversation
     /// takes place. `None` is the folder of the caller.
     #[cfg_attr(feature = "serde", serde(default))]
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::read::folder"))]
     pub cwd: Option<PathBuf>,
     /// The one prompt of a one-shot run. `None` runs a chat: the program
     /// then takes what the caller asks for through a [`Speaker`].

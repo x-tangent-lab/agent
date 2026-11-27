@@ -1,30 +1,31 @@
-//! The `agent` command: runs the program of a CLI as a file describes, and
-//! prints what the agent says, one event on each line. In a chat, it reads
+//! The `agent` command: runs the program of a CLI as its chain of files
+//! and operations describes, and prints what the agent says, one event on
+//! each line. In a chat, it reads
 //! what to ask of the agent on its input, one request on each line.
 
 use std::env;
 use std::error::Error;
+use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
 
 use agent::{Request, Run, Speaker};
 
 fn main() -> ExitCode {
-    let file = cli_support::file("agent", "run", env::args_os().skip(1));
-    let status = file.map_err(Into::into).and_then(|file| run(&file));
+    let chain = cli_support::chain("agent", "run", env::args_os().skip(1));
+    let status = chain.map_err(Into::into).and_then(|chain| run(&chain));
     ExitCode::from(status.unwrap_or_else(|error| {
         eprintln!("agent: {error}");
         cli_support::FAILED
     }))
 }
 
-/// Runs what a file describes, and returns the status to end with, which
+/// Runs what a chain describes, and returns the status to end with, which
 /// says how the program ended.
-fn run(file: &Path) -> Result<u8, Box<dyn Error>> {
-    let run: Run = cli_support::read(file)?;
+fn run(chain: &[OsString]) -> Result<u8, Box<dyn Error>> {
+    let run: Run = cli_support::described(chain)?;
     let started = run.start();
     let (speaker, mut running) =
         started.map_err(|error| format!("{}: {error}", run.program.display()))?;
