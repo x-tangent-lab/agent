@@ -87,10 +87,12 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
 
     // One prompt: the agent reads a file and follows the instructions.
     let mut program = start(Mode::OneShot, &new, "one-shot");
-    // No command is to be run for it: a one-shot run denies what the agent
-    // asks for, and a command is asked for.
-    let prompt = "Read the file hello.txt with your tool that reads a file, not with a \
-        command, then reply with the name of the cat and the secret word.";
+    // A one-shot run denies what the agent asks for, and a command is asked
+    // for, so the agent reads with its tool for files. Codex has none: it
+    // reads with a command, which it does not ask for in a one-shot run.
+    let prompt = "Read the file hello.txt with your tool that reads a file, or with a \
+        command if you have no such tool, then reply with the name of the cat and the secret \
+        word.";
     let events = program.turn(prompt, Decision::Deny, None);
     assert!(program.end().success(), "{events:?}");
     assert!(said(&events).contains("Biscuit"), "{events:?}");
