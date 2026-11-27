@@ -58,8 +58,8 @@ An answer that allows from now on is what each CLI offers for the request it ans
 `agent run` does a run from the description that follows it as a chain, which the `cli-support` crate reads: TOML files and operations on single keys, applied in order.
 
 ```text
-agent run turn.toml
-agent run turn.toml prompt="Which planet is the largest?" conversation.model=haiku
+agent run agent.toml
+agent run agent.toml prompt="Which planet is the largest?" conversation.model=haiku
 ```
 
 The description holds what the library is given, under the same names:
