@@ -70,9 +70,9 @@ fn action(tool: &str, input: &Value) -> Option<Action> {
         "WebFetch" => Action::Fetch(text(input, "url").to_owned()),
         "WebSearch" => Action::Search(text(input, "query").to_owned()),
         // Loading the description of a tool, keeping a list of what to do,
-        // planning, reading the instructions of a skill, and a subagent,
-        // whose own tools ask in their turn.
-        "ToolSearch" | "TodoWrite" | "EnterPlanMode" | "ExitPlanMode" | "Skill" | "Task"
+        // planning, reading the instructions of a skill, and starting or
+        // stopping a subagent, whose own tools ask in their turn.
+        "ToolSearch" | "TodoWrite" | "EnterPlanMode" | "ExitPlanMode" | "Skill" | "Agent"
         | "TaskStop" => return None,
         tool => match tool
             .strip_prefix("mcp__")

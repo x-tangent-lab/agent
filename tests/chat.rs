@@ -623,12 +623,15 @@ fn the_rules_answer_each_cli_by_the_action_it_asks_for() {
 
     let mut codex = session(Cli::Codex);
     codex.opening();
-    let change =
-        json!({"type": "fileChange", "id": "i1", "changes": [{"path": "/work/secrets/key"}]});
-    read(
-        &mut codex,
-        json!({"method": "item/started", "params": {"item": change}}),
-    );
+    // A change names its files, and where it moves one.
+    let moved = json!({"path": "/work/notes.md", "kind": {"type": "update", "move_path": "/work/secrets/notes.md"}});
+    for (id, change) in [("i1", json!({"path": "/work/secrets/key"})), ("i2", moved)] {
+        let change = json!({"type": "fileChange", "id": id, "changes": [change]});
+        read(
+            &mut codex,
+            json!({"method": "item/started", "params": {"item": change}}),
+        );
+    }
     let ask = |id: u64, method: &str, params: Value| json!({"id": id, "method": method, "params": params});
     let decided =
         |id: u64, decision: &str| Some(json!({"id": id, "result": {"decision": decision}}));
@@ -646,6 +649,12 @@ fn the_rules_answer_each_cli_by_the_action_it_asks_for() {
         json!({"itemId": "i1"}),
     );
     check(&mut codex, changes, decided(3, "decline"));
+    let move_in = ask(
+        4,
+        "item/fileChange/requestApproval",
+        json!({"itemId": "i2"}),
+    );
+    check(&mut codex, move_in, decided(4, "decline"));
 
     let mut antigravity = session(Cli::Antigravity);
     open_antigravity(&mut antigravity);

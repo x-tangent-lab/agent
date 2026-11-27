@@ -425,16 +425,17 @@ impl Items {
 }
 
 impl Items {
-    /// The files that a change which has started touches.
+    /// The files that a change which has started touches: each file it
+    /// changes, and where it moves one.
     fn changed(&self, item: &str) -> Vec<PathBuf> {
         let changes = self
             .started
             .get(item)
             .and_then(|item| item["changes"].as_array());
-        let paths = changes
-            .into_iter()
-            .flatten()
-            .map(|change| text(change, "path"));
+        let paths = changes.into_iter().flatten().flat_map(|change| {
+            let moved = change["kind"]["move_path"].as_str();
+            [Some(text(change, "path")), moved].into_iter().flatten()
+        });
         paths.map(PathBuf::from).collect()
     }
 
