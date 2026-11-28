@@ -5,7 +5,9 @@
 use std::fs;
 use std::path::Path;
 
-use agent::{Action, Cli, Conversation, Decision, End, Event, Request, Run};
+use std::time::{Duration, Instant};
+
+use agent::{Action, Cli, Conversation, Decision, End, Event, Operation, Outcome, Request, Run};
 use test_support::ticks;
 
 /// A run of the stand-in, which does what these instructions name: a chat
@@ -186,5 +188,24 @@ fn a_run_leaves_nothing_behind() {
     assert_eq!(running.next(), Some(Event::Conversation("0b0d".into())));
     assert!(ticks::go_on(&ticks));
     drop(running);
+    assert!(!ticks::go_on(&ticks));
+}
+
+/// An errand leaves nothing behind either, and its end waits for its
+/// program alone: not for a process that the program left running, which
+/// holds what the program wrote open.
+#[test]
+fn an_errand_ends_with_its_program_and_leaves_nothing_behind() {
+    let ticks = Path::new(env!("CARGO_TARGET_TMPDIR")).join("errand-ticks");
+    let _ = fs::remove_file(&ticks);
+    let mut account = run(None, "");
+    let leaves = format!("leave {}", ticks.display());
+    account.env.insert("STAND_IN".into(), leaves);
+    let started = Instant::now();
+    let read = account.errand(Operation::Read).unwrap();
+    assert_eq!(read.link(), None);
+    let outcome = read.ended().unwrap();
+    assert!(matches!(outcome, Ok(Outcome::Limits(limits)) if limits.len() == 2));
+    assert!(started.elapsed() < Duration::from_secs(5));
     assert!(!ticks::go_on(&ticks));
 }

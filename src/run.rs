@@ -272,6 +272,17 @@ impl Run {
         let mut group = Group::start(&mut program)?;
         // The command holds ends of the pipe, which would keep it open.
         drop(program);
+        let watched = pidfd_open(Pid::from_child(&group.program), PidfdFlags::empty());
+        let ended = match watched.map_err(io::Error::from).and_then(|ended| {
+            never_wait(&output)?;
+            Ok(ended)
+        }) {
+            Ok(ended) => ended,
+            Err(error) => {
+                let _ = group.end();
+                return Err(error);
+            }
+        };
         let input = group.program.stdin.take();
         let shared = Arc::new(Mutex::new(Errands { errand, input }));
         let opening = lock(&shared).errand.opening();
@@ -283,18 +294,37 @@ impl Run {
             .spawn(move || {
                 let mut bytes = vec![0; 64 * 1024];
                 let mut told = Some(told);
-                loop {
+                // Reads what the program wrote until there is nothing more
+                // for now, and says whether more may come.
+                let mut take = |output: &mut PipeReader| loop {
                     let length = match output.read(&mut bytes) {
-                        Ok(0) => return,
-                        Ok(length) => length,
-                        Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                        Err(_) => return,
+                        Ok(length @ 1..) => length,
+                        Err(error) if not_now(&error) => return true,
+                        Ok(0) | Err(_) => return false,
                     };
                     let mut shared = lock(&reading);
                     shared.errand.read(&bytes[..length]);
                     shared.write(&[]);
                     if let Some(link) = shared.errand.link().filter(|_| told.is_some()) {
                         let _ = told.take().map(|told| told.send(link.clone()));
+                    }
+                };
+                // Until the program ends, and what it wrote before is read:
+                // a process it left behind may hold the pipe open, and is
+                // not waited for.
+                loop {
+                    let mut watch = [
+                        PollFd::new(&output, PollFlags::IN),
+                        PollFd::new(&ended, PollFlags::IN),
+                    ];
+                    match poll(&mut watch, None) {
+                        Err(Errno::INTR) => continue,
+                        Err(_) => return,
+                        Ok(_) => {}
+                    }
+                    let over = !watch[1].revents().is_empty();
+                    if !take(&mut output) || over {
+                        return;
                     }
                 }
             });
