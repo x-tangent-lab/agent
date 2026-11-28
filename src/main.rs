@@ -14,8 +14,8 @@ use std::thread;
 use agent::{Request, Run, Speaker};
 
 fn main() -> ExitCode {
-    let chain = cli_support::chain("agent", "run", env::args_os().skip(1));
-    let status = chain.map_err(Into::into).and_then(|chain| run(&chain));
+    let chain = cli_support::chain("agent", &["run"], env::args_os().skip(1));
+    let status = chain.map_err(Into::into).and_then(|(_, chain)| run(&chain));
     ExitCode::from(status.unwrap_or_else(|error| {
         eprintln!("agent: {error}");
         cli_support::FAILED
