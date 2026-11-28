@@ -85,7 +85,8 @@ fn account(cli: Cli) {
     let read = |home: Option<PathBuf>| {
         let run = Run {
             home,
-            ..Run::new(cli, binary(cli))
+            program: Some(binary(cli).into()),
+            ..Run::new(cli)
         };
         run.errand(Operation::Read).unwrap().ended().unwrap()
     };

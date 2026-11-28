@@ -32,9 +32,12 @@ use crate::{Cli, Conversation, Decision, Errand, Event, Link, Mode, Operation, O
 pub struct Run {
     pub cli: Cli,
     /// The program of the CLI: a path, or a name that is looked for where
-    /// the system looks for programs.
+    /// the system looks for programs. `None` is the one that its makers
+    /// install, by its name, which an agent known by its protocol alone does
+    /// not have.
+    #[cfg_attr(feature = "serde", serde(default))]
     #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::read::program"))]
-    pub program: PathBuf,
+    pub program: Option<PathBuf>,
     /// Arguments of the CLI's own, for what the library has no word for.
     /// They follow the ones that the library gives.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -126,13 +129,13 @@ pub struct Running {
 }
 
 impl Run {
-    /// A chat with this program of a CLI, in the folder and with the
-    /// environment of the caller, and with what the CLI chooses for the
-    /// rest.
-    pub fn new(cli: Cli, program: impl Into<PathBuf>) -> Run {
+    /// A chat with the program of a CLI that its makers install, in the
+    /// folder and with the environment of the caller, and with what the CLI
+    /// chooses for the rest.
+    pub fn new(cli: Cli) -> Run {
         Run {
             cli,
-            program: program.into(),
+            program: None,
             arguments: Vec::new(),
             env: BTreeMap::new(),
             cwd: None,
@@ -191,7 +194,7 @@ impl Run {
                 let (carrier, group) = given.recv().map_err(io::Error::other)?;
                 carrier.run(group)
             })?;
-        let mut program = self.command(session.arguments());
+        let mut program = self.command(session.arguments())?;
         program
             .args(&self.arguments)
             .stdin(Stdio::piped())
@@ -230,13 +233,27 @@ impl Run {
 }
 
 impl Run {
+    /// The program that the run starts: the one it names, or the one of its
+    /// CLI. `None` for an agent known by its protocol alone that names
+    /// none.
+    pub fn binary(&self) -> Option<PathBuf> {
+        let installed = || self.cli.program().map(PathBuf::from);
+        self.program.clone().or_else(installed)
+    }
+
     /// The program with these arguments, in the folder, the home folder and
     /// the environment of the run, with what keeps it from updating itself.
     /// A home folder that the run names is the one where it keeps all it
     /// keeps.
-    fn command(&self, arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Command {
+    fn command(
+        &self,
+        arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> io::Result<Command> {
         let needs = self.cli.needs();
-        let mut program = Command::new(&self.program);
+        let binary = self.binary().ok_or_else(|| {
+            io::Error::other("an agent known by its protocol alone needs its program")
+        })?;
+        let mut program = Command::new(binary);
         program
             .args(arguments)
             .envs(needs.no_update.iter().copied())
@@ -250,7 +267,7 @@ impl Run {
         if let Some(cwd) = &self.cwd {
             program.current_dir(cwd);
         }
-        program
+        Ok(program)
     }
 
     /// Opens the CLI's own screen in the terminal of the caller, for the
@@ -263,7 +280,7 @@ impl Run {
             .cli
             .screen(&self.conversation)
             .map_err(io::Error::other)?;
-        let mut program = self.command(arguments);
+        let mut program = self.command(arguments)?;
         program.args(&self.arguments).status()
     }
 
@@ -278,7 +295,7 @@ impl Run {
             return Err(io::Error::other(format!("{:?} {none}", self.cli)));
         };
         let (mut output, written) = pipe()?;
-        let mut program = self.command(errand.arguments());
+        let mut program = self.command(errand.arguments())?;
         program
             .stdin(Stdio::piped())
             .stdout(written.try_clone()?)

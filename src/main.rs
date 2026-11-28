@@ -21,7 +21,7 @@ fn main() -> ExitCode {
         match verb {
             "terminal" => {
                 let shown = run.terminal();
-                let ended = shown.map_err(|error| format!("{}: {error}", run.program.display()))?;
+                let ended = shown.map_err(|error| failed(&run, error))?;
                 Ok(status(ended))
             }
             "sign-in" => errand(&run, Operation::SignIn),
@@ -43,7 +43,7 @@ fn main() -> ExitCode {
 /// errand failed, whose reason is said.
 fn errand(run: &Run, operation: Operation) -> Result<u8, Box<dyn Error>> {
     let started = run.errand(operation);
-    let doing = started.map_err(|error| format!("{}: {error}", run.program.display()))?;
+    let doing = started.map_err(|error| failed(run, error))?;
     let mut printed = io::stdout().lock();
     if let Some(link) = doing.link() {
         #[derive(serde::Serialize)]
@@ -74,8 +74,7 @@ fn errand(run: &Run, operation: Operation) -> Result<u8, Box<dyn Error>> {
 /// the program ended.
 fn converse(run: &Run) -> Result<u8, Box<dyn Error>> {
     let started = run.start();
-    let (speaker, mut running) =
-        started.map_err(|error| format!("{}: {error}", run.program.display()))?;
+    let (speaker, mut running) = started.map_err(|error| failed(run, error))?;
     if run.prompt.is_none() {
         // The chat ends with the input of the command: the thread then
         // lets go of what it speaks through.
@@ -92,6 +91,14 @@ fn converse(run: &Run) -> Result<u8, Box<dyn Error>> {
         writeln!(printed)?;
     }
     Ok(status(running.ended()?))
+}
+
+/// What could not be done with the program of a run.
+fn failed(run: &Run, error: io::Error) -> String {
+    match run.binary() {
+        Some(program) => format!("{}: {error}", program.display()),
+        None => error.to_string(),
+    }
 }
 
 /// The status to end with, which says how the program ended.

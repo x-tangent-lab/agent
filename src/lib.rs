@@ -38,6 +38,18 @@ pub enum Cli {
 }
 
 impl Cli {
+    /// The name of its program, as its makers install it, which is looked
+    /// for where the system looks for programs. `None` for an agent known
+    /// by its protocol alone.
+    pub fn program(self) -> Option<&'static str> {
+        match self {
+            Cli::ClaudeCode => Some("claude"),
+            Cli::Codex => Some("codex"),
+            Cli::Antigravity => Some("agy"),
+            Cli::Acp => None,
+        }
+    }
+
     /// The arguments that open the CLI's own screen for a conversation, as
     /// when a person starts it in a terminal: the person types and
     /// answers there. The rules of the conversation do not apply: the CLI

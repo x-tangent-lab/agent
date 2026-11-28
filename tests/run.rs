@@ -20,7 +20,8 @@ fn run(prompt: Option<&str>, instructions: &str) -> Run {
             instructions: Some(instructions.into()),
             ..Conversation::default()
         },
-        ..Run::new(Cli::ClaudeCode, program)
+        program: Some(program),
+        ..Run::new(Cli::ClaudeCode)
     }
 }
 

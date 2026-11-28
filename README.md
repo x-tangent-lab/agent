@@ -95,7 +95,7 @@ agent sign-in agent.toml home=agents/reviewer
 The description holds what the library is given, under the same names:
 
 - `cli` is `claude-code`, `codex` or `antigravity`. Or it is `acp`, for a program that the library knows by the Agent Client Protocol alone: `arguments` then hold what makes the program speak it.
-- `program` is the program of that CLI: a name, which is looked for where the system looks for programs, or a path. A path that has no root starts where it is written: at the folder of the file that gives it, or where the command is typed when an operation gives it.
+- `program` is the program of that CLI: a name, which is looked for where the system looks for programs, or a path. A path that has no root starts where it is written: at the folder of the file that gives it, or where the command is typed when an operation gives it. Without it, it is the one that the makers of the CLI install, by its name: `claude`, `codex` or `agy`. An agent of the protocol alone has none, and needs it.
 - `arguments` are arguments of the CLI's own, for what the library has no word for. They follow the ones that the library gives.
 - `[env]` holds variables to add to the environment of the command, which the program gets, or to give another value there.
 - `cwd` is the folder the program starts in, which is where the conversation takes place. Without it, that is the folder of the command. One that has no root starts where it is written, as `program` does.
@@ -186,7 +186,6 @@ One file serves both: the run is one-shot when it has a prompt, and a chat when 
 ```toml
 # agent.toml
 cli = "claude-code"
-program = "claude"
 
 [conversation]
 instructions = "Answer in one word."
@@ -267,7 +266,7 @@ fn main() -> std::io::Result<()> {
             permissions: Permissions::Restricted { rules, search: false },
             ..Conversation::default()
         },
-        ..Run::new(Cli::ClaudeCode, "claude")
+        ..Run::new(Cli::ClaudeCode)
     };
 
     // With a prompt, the run is one-shot.

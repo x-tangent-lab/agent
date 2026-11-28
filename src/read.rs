@@ -15,12 +15,12 @@ use crate::{Covers, Permissions, Rule, Ruling};
 
 /// The program of a CLI. A name alone is looked for where the system looks
 /// for programs, and anything else is a path.
-pub(crate) fn program<'de, D: Deserializer<'de>>(data: D) -> Result<PathBuf, D::Error> {
+pub(crate) fn program<'de, D: Deserializer<'de>>(data: D) -> Result<Option<PathBuf>, D::Error> {
     let (program, written) = cli_support::written(data)?;
-    Ok(match written {
+    Ok(Some(match written {
         Some(folder) if program.contains('/') => folder.join(program),
         _ => program.into(),
-    })
+    }))
 }
 
 /// A folder: the one a program starts in, or its home folder.
