@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use crate::json::text;
-use crate::{Action, Chat, Conversation, Counts, End, Event, Needs, Setup, Usage};
+use crate::{Action, Chat, Conversation, End, Event, Needs, Setup, Usage};
 
 /// What the protocol leaves to each agent.
 pub(crate) struct Agent {
@@ -404,6 +404,10 @@ impl Chat for Sessions {
         self.running > 0 || !self.waiting.is_empty()
     }
 
+    fn counts_turns(&self) -> bool {
+        true
+    }
+
     fn interrupt(&mut self) -> Vec<Value> {
         match &self.session {
             Some(session) if self.running > 0 => {
@@ -471,14 +475,15 @@ fn output(update: &Value) -> String {
     }
 }
 
-/// The tokens that a turn used.
+/// The tokens that a turn used. The protocol counts the reasoning apart
+/// from the rest of what the agent wrote.
 fn usage(counts: &Value) -> Event {
     let count = |field: &str| counts[field].as_u64().unwrap_or(0);
-    let cached = count("cachedReadTokens");
+    let (cached, stored) = (count("cachedReadTokens"), count("cachedWriteTokens"));
     Event::Usage(Usage {
-        counts: Counts::Turn,
-        input: count("inputTokens") + cached + count("cachedWriteTokens"),
+        input: count("inputTokens") + cached + stored,
         cached,
-        output: count("outputTokens"),
+        stored,
+        output: count("outputTokens") + count("thoughtTokens"),
     })
 }

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::json::text;
 use crate::rules::plain;
-use crate::{Action, Chat, Conversation, Counts, End, Event, Limit, Needs, Setup, Usage};
+use crate::{Action, Chat, Conversation, End, Event, Limit, Needs, Setup, Usage};
 
 /// What its program needs around it.
 pub(crate) const NEEDS: Needs = Needs {
@@ -339,6 +339,12 @@ impl Chat for Threaded {
         self.coming > 0 || self.turn.is_some()
     }
 
+    // Codex counts the whole thread, and tells that count again when the
+    // thread is resumed.
+    fn counts_turns(&self) -> bool {
+        false
+    }
+
     fn interrupt(&mut self) -> Vec<Value> {
         match (&self.thread, &self.turn) {
             (Some(thread), Some(turn)) => {
@@ -490,9 +496,9 @@ fn failed(item: &Value) -> bool {
 fn usage(counts: &Value) -> Event {
     let count = |field: &str| counts[field].as_u64().unwrap_or(0);
     Event::Usage(Usage {
-        counts: Counts::Conversation,
         input: count("inputTokens"),
         cached: count("cachedInputTokens"),
+        stored: count("cacheWriteInputTokens"),
         output: count("outputTokens"),
     })
 }

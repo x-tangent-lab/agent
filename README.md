@@ -10,7 +10,7 @@ A session:
 
 - Give the arguments to start a CLI's program with, for a conversation that is new or resumed, with its instructions, its model, its effort and what the agent may do without asking. And the files to write in the program's home folder, for a CLI that reads some of its settings only from there.
 - Turn what the caller wants into the bytes to write to the program: a message, the answer to a request for a permission, an interrupt.
-- Turn the bytes the program writes into events that all CLIs share: the id of the conversation, text, reasoning, a tool call and its result, a request for a permission, the tokens used, the limits of the plan, and the end of a turn. Anything else passes through as the program wrote it.
+- Turn the bytes the program writes into events that all CLIs share: the id of the conversation, text, reasoning, a tool call and its result, a request for a permission, the tokens that the conversation used so far, the limits of the plan, and the end of a turn. Anything else passes through as the program wrote it.
 - Decide what the agent may do, by rules that mean the same for every CLI. Each CLI is set to ask before everything it does, and the session answers each request: what the rules allow or deny at once, and the rest by asking the caller. A request names its action in terms that all CLIs share.
 - Hold what a program cannot take yet, and give it once it can: a message for a Codex thread or an Antigravity session that is not open, an interrupt for a turn that has not started.
 - Tell the caller of a one-shot run when to close the program's input: once the turn has ended.
@@ -78,7 +78,8 @@ The description holds what the library is given, under the same names:
 - `cwd` is the folder the program starts in, which is where the conversation takes place. Without it, that is the folder of the command. One that has no root starts where it is written, as `program` does.
 - `home` is the home folder of the program, where the files that set it to ask are written. Antigravity needs one of its own. One that has no root starts where it is written.
 - `prompt` is the one prompt of a one-shot run. Without it, the run is a chat.
-- `[conversation]` holds `resume`, `instructions`, `model`, `effort` and `permissions`. All can be left out.
+- `[conversation]` holds `resume`, `instructions`, `model`, `effort`, `permissions` and `used`. All can be left out.
+- `used` holds the tokens that a conversation which is resumed used before, as the last count of its earlier runs said them: `input`, `cached`, `stored` and `output`. The count goes on from there. Codex counts the whole conversation itself, and is taken at its word.
 - `permissions` is `"everything"`, or a table: `search`, which is `true` when the agent may search the web, and `[conversation.permissions.rules.<name>]`, each rule under a name. A rule has `kind`, which is `read`, `write`, `command`, `fetch` or `mcp`, its target if it wants one, and `decision`, which is `allow`, `ask` or `deny`. The target is `path` for reading and writing, `command` for a command, its first words with spaces between them, `domain` for fetching, and `server` and `tool` for an MCP tool.
 
 It prints each event as one line of JSON:
@@ -91,7 +92,7 @@ It prints each event as one line of JSON:
 | `{"tool-call":{"id":"t1","name":"Bash","input":{…}}}` | The agent starts to use a tool. |
 | `{"tool-result":{"id":"t1","output":"…","failed":false}}` | The use of that tool ended. |
 | `{"permission":{"id":"p1","action":{"command":"rm -r build"},"tool":"Bash","input":{…}}}` | The agent asks whether it may do something, and waits. The action is one of `read`, `look`, `write`, `command`, `fetch`, `mcp` and `other`. |
-| `{"usage":{"counts":"turn","input":12,"cached":0,"output":3}}` | The tokens that were used, by the turn or by the whole `conversation`. |
+| `{"usage":{"input":12,"cached":0,"stored":0,"output":3}}` | The tokens that the conversation used so far, from its start: those the model read, of which those it read from a cache and those it wrote to one, and those it wrote. |
 | `{"limits":[{"window_minutes":300,"used":0.4,"resets_at":1790000000}]}` | How much of the account's plan is used. |
 | `{"ended":"done"}` | The turn is over. It is `"interrupted"` after an interrupt, and `{"failed":"…"}` with the reason when it failed. |
 | `{"other":…}` | A message that has no meaning in these terms, as the program wrote it. |
@@ -115,7 +116,6 @@ The command ends with the status of the program, with 128 plus the number of the
 - Run the screen of a CLI in a terminal.
 - Know what an agent needs around it when it is known by its protocol alone: the destinations it must reach, where its login is, and what keeps it from updating itself.
 - Keep the history of a conversation, or list, move or remove the conversations that a CLI keeps. It says which folder holds them, and they are the CLI's: how it lays them out there is not part of what it documents.
-- Make the CLIs count tokens the same way. Claude Code and Antigravity count each turn, and Codex counts the whole conversation so far: each count says which of the two it is.
 - Confine what an allowed command does: it does all it does. That is the job of a sandbox around the program.
 - See what a CLI does without asking:
   - Codex reads and fetches only through commands, so its reads and fetches are asked as commands.
@@ -182,21 +182,21 @@ command = "cargo test"
 decision = "allow"
 ```
 
-Here an operation gives the prompt. Without one, the command reads the requests of a chat on its input, one line of JSON each, and the chat ends with that input.
+Here an operation gives the prompt. Without one, the command reads the requests of a chat on its input, one line of JSON each, and the chat ends with that input. Each count of tokens covers the conversation so far.
 
 ```console
 $ agent run agent.toml prompt="Which planet is the largest?"
 {"conversation":"0b0d"}
 {"text":"Jupiter."}
-{"usage":{"counts":"turn","input":12,"cached":0,"output":3}}
+{"usage":{"input":12,"cached":0,"stored":0,"output":3}}
 {"ended":"done"}
 $ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And the smallest?"}' | agent run agent.toml
 {"conversation":"0b0d"}
 {"text":"Jupiter."}
-{"usage":{"counts":"turn","input":12,"cached":0,"output":3}}
+{"usage":{"input":12,"cached":0,"stored":0,"output":3}}
 {"ended":"done"}
 {"text":"Mercury."}
-{"usage":{"counts":"turn","input":12,"cached":0,"output":3}}
+{"usage":{"input":24,"cached":0,"stored":0,"output":6}}
 {"ended":"done"}
 ```
 
@@ -303,6 +303,8 @@ fn main() {
             rules: vec![tests],
             search: false,
         },
+        // A new conversation, which has used no token yet.
+        used: Default::default(),
     };
     let folder = Path::new("/work");
 

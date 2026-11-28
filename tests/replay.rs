@@ -10,6 +10,7 @@ use std::path::Path;
 
 use agent::{
     Cli, Conversation, Covers, Decision, End, Event, Mode, Permissions, Rule, Ruling, Session,
+    Usage,
 };
 
 /// The folder that the recordings name, in place of the one of each check.
@@ -41,6 +42,7 @@ fn conversation(resume: Option<&str>, model: &str, mode: Mode) -> Conversation {
             rules,
             search: false,
         },
+        used: Usage::default(),
     }
 }
 

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use crate::json::text;
-use crate::{Action, Chat, Conversation, Counts, End, Event, Limit, Needs, Setup, Usage};
+use crate::{Action, Chat, Conversation, End, Event, Limit, Needs, Setup, Usage};
 
 /// What its program needs around it.
 pub(crate) const NEEDS: Needs = Needs {
@@ -129,6 +129,10 @@ impl Chat for Streaming {
 
     fn busy(&self) -> bool {
         self.working > 0
+    }
+
+    fn counts_turns(&self) -> bool {
+        true
     }
 
     fn interrupt(&mut self) -> Vec<Value> {
@@ -264,11 +268,14 @@ fn output(content: &Value) -> String {
 /// What a result says its turn used.
 fn usage(result: &Value) -> Usage {
     let count = |field: &str| result["usage"][field].as_u64().unwrap_or(0);
-    let cached = count("cache_read_input_tokens");
+    let (cached, stored) = (
+        count("cache_read_input_tokens"),
+        count("cache_creation_input_tokens"),
+    );
     Usage {
-        counts: Counts::Turn,
-        input: count("input_tokens") + count("cache_creation_input_tokens") + cached,
+        input: count("input_tokens") + stored + cached,
         cached,
+        stored,
         output: count("output_tokens"),
     }
 }

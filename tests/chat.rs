@@ -7,6 +7,7 @@ use std::path::Path;
 
 use agent::{
     Cli, Conversation, Covers, Decision, End, Event, Mode, Permissions, Rule, Ruling, Session,
+    Usage,
 };
 use serde_json::{Value, json};
 
@@ -781,4 +782,80 @@ fn an_agent_known_by_its_protocol_gets_what_the_protocol_names() {
         );
     }
     assert_eq!(said(&messages(&session.message("hello"))[0]), "hello");
+}
+
+/// The count of tokens covers the whole conversation. What a CLI counts for
+/// each turn is added to what the conversation used before, and a CLI that
+/// counts the whole conversation is taken at its word.
+#[test]
+fn the_count_of_tokens_covers_the_whole_conversation() {
+    let before = Usage {
+        input: 100,
+        cached: 50,
+        stored: 10,
+        output: 20,
+    };
+    let conversation = Conversation {
+        used: before,
+        ..Conversation::default()
+    };
+    let session = |cli| Session::new(cli, Mode::Chat, &conversation, Path::new(FOLDER));
+    let counted = |events: Vec<Event>| {
+        let counts = events.into_iter().filter_map(|event| match event {
+            Event::Usage(usage) => Some(usage),
+            _ => None,
+        });
+        counts.collect::<Vec<Usage>>()
+    };
+    // Each turn read 10 tokens, 5 of them from a cache and 3 written to
+    // one, and wrote 7.
+    let once = |times: u64| Usage {
+        input: 100 + 10 * times,
+        cached: 50 + 5 * times,
+        stored: 10 + 3 * times,
+        output: 20 + 7 * times,
+    };
+
+    let mut claude = session(Cli::ClaudeCode);
+    let counts = json!({
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 3,
+        "cache_read_input_tokens": 5,
+        "output_tokens": 7,
+    });
+    let result = json!({"type": "result", "subtype": "success", "usage": counts});
+    let mut events = read(&mut claude, result.clone()).0;
+    events.extend(read(&mut claude, result).0);
+    assert_eq!(counted(events), [once(1), once(2)]);
+
+    // The protocol counts the reasoning apart.
+    let mut antigravity = session(Cli::Antigravity);
+    open_antigravity(&mut antigravity);
+    let counts = json!({
+        "inputTokens": 2,
+        "cachedReadTokens": 5,
+        "cachedWriteTokens": 3,
+        "outputTokens": 4,
+        "thoughtTokens": 3,
+    });
+    let turn = &messages(&antigravity.message("go"))[0];
+    let ended = json!({"jsonrpc": "2.0", "id": turn["id"], "result": {"stopReason": "end_turn", "usage": counts}});
+    assert_eq!(counted(read(&mut antigravity, ended).0), [once(1)]);
+
+    let mut codex = session(Cli::Codex);
+    codex.opening();
+    let total = json!({
+        "inputTokens": 500,
+        "cachedInputTokens": 200,
+        "cacheWriteInputTokens": 30,
+        "outputTokens": 40,
+    });
+    let update = json!({"method": "thread/tokenUsage/updated", "params": {"tokenUsage": {"total": total, "last": total}}});
+    let whole = Usage {
+        input: 500,
+        cached: 200,
+        stored: 30,
+        output: 40,
+    };
+    assert_eq!(counted(read(&mut codex, update).0), [whole]);
 }

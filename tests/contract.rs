@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use agent::{
     Cli, Conversation, Covers, Decision, End, Event, Mode, Permissions, Rule, Ruling, Session,
+    Usage,
 };
 
 /// Instructions that are hard to pass whole: they hold quotes, a line
@@ -90,6 +91,7 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
             rules: vec![reading.clone()],
             search: false,
         },
+        used: Usage::default(),
     };
     let commanding = Rule {
         covers: Covers::Command(None),
@@ -136,9 +138,12 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
         );
     }
 
-    // Another program goes on with the conversation.
+    // Another program goes on with the conversation, and with its count
+    // of tokens.
+    let before = last_usage(&events).expect("a count of tokens");
     let resumed = Conversation {
         resume: Some(id.clone()),
+        used: before,
         ..one_shot.clone()
     };
     let mut program = start(Mode::OneShot, &resumed, "one-shot-resumed");
@@ -147,6 +152,9 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
     assert!(program.end().success(), "{events:?}");
     assert!(said(&events).contains("Biscuit"), "{events:?}");
     assert_eq!(conversation(&events), Some(id), "{events:?}");
+    let after = last_usage(&events).expect("a count of tokens");
+    assert!(after.input > before.input, "{before:?} {after:?}");
+    assert!(after.output > before.output, "{before:?} {after:?}");
 
     // A chat: the agent asks before it writes, and does it once allowed.
     let mut program = start(Mode::Chat, &new, "chat");
@@ -203,6 +211,14 @@ fn home(cli: Cli) -> Option<PathBuf> {
         Cli::Antigravity => env::var_os("AGENT_ANTIGRAVITY_HOME").map(PathBuf::from),
         _ => None,
     }
+}
+
+/// The last count of tokens that the events gave.
+fn last_usage(events: &[Event]) -> Option<Usage> {
+    events.iter().rev().find_map(|event| match event {
+        Event::Usage(usage) => Some(*usage),
+        _ => None,
+    })
 }
 
 /// The text the agent wrote.

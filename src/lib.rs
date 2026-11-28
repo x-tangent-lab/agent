@@ -96,6 +96,11 @@ pub struct Conversation {
     /// by. `None` leaves the choice to the CLI.
     pub effort: Option<String>,
     pub permissions: Permissions,
+    /// The tokens that the conversation used before, for one that is
+    /// resumed: what the last [`Event::Usage`] of its earlier runs said.
+    /// The count goes on from there. A CLI that counts the whole
+    /// conversation itself is taken at its word instead.
+    pub used: Usage,
 }
 
 /// The caller's answer to a request for a permission.
@@ -147,6 +152,8 @@ pub enum Event {
         tool: String,
         input: Value,
     },
+    /// The tokens that the conversation used so far, from its start,
+    /// earlier runs of its program included.
     Usage(Usage),
     /// How much of the account's plan is used.
     Limits(Vec<Limit>),
@@ -169,29 +176,32 @@ pub enum End {
     Failed(String),
 }
 
-/// The tokens that were used.
-#[derive(Debug, Clone, PartialEq)]
+/// The tokens that a conversation used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct Usage {
-    pub counts: Counts,
-    /// The tokens the model read, those read from a cache included.
+    /// The tokens the model read, those it read from a cache and those it
+    /// wrote to one included.
     pub input: u64,
     /// The tokens it read from a cache.
     pub cached: u64,
+    /// The tokens it wrote to a cache, to read them from there later.
+    pub stored: u64,
     /// The tokens it wrote, its reasoning included.
     pub output: u64,
 }
 
-/// What a [`Usage`] counts. Each CLI reports one of the two.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
-pub enum Counts {
-    /// The turn that just ended: the usage of a conversation is the sum.
-    Turn,
-    /// The whole conversation so far, earlier runs of its program
-    /// included: the latest one replaces the ones before.
-    Conversation,
+impl Usage {
+    /// The tokens of both.
+    fn added(self, more: Usage) -> Usage {
+        Usage {
+            input: self.input + more.input,
+            cached: self.cached + more.cached,
+            stored: self.stored + more.stored,
+            output: self.output + more.output,
+        }
+    }
 }
 
 /// One limit of the account's plan.
@@ -241,6 +251,8 @@ pub struct Session {
     unread: Vec<u8>,
     /// The id of the conversation, once the program has given it.
     conversation: Option<String>,
+    /// The tokens that the conversation used so far.
+    used: Usage,
 }
 
 /// What the program of a CLI is started with, and how to speak with it.
@@ -271,6 +283,9 @@ pub(crate) trait Chat {
     fn interrupt(&mut self) -> Vec<Value>;
     /// Whether a message waits to be sent, or a turn is not over.
     fn busy(&self) -> bool;
+    /// Whether the program counts the tokens of each turn, which the
+    /// session adds up, rather than those of the whole conversation.
+    fn counts_turns(&self) -> bool;
     /// Reads one message of the program: the events it stands for, and the
     /// messages to write back.
     fn read(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>);
@@ -299,6 +314,7 @@ impl Session {
             done_writing: false,
             unread: Vec::new(),
             conversation: None,
+            used: conversation.used,
         }
     }
 
@@ -398,7 +414,15 @@ impl Session {
             }
         }
         self.unread.drain(..start);
-        events.retain(|event| match event {
+        events.retain_mut(|event| match event {
+            Event::Usage(usage) => {
+                self.used = match self.chat.counts_turns() {
+                    true => self.used.added(*usage),
+                    false => *usage,
+                };
+                *usage = self.used;
+                true
+            }
             Event::Permission { id, action, .. } => {
                 let ruling = match self.permissions.decide(action, &self.folder) {
                     _ if self.allowed.contains(action) => Ruling::Allow,
