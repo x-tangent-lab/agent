@@ -16,7 +16,7 @@ A session:
 - Tell the caller of a one-shot run when to close the program's input: once the turn has ended.
 - Deny by itself, in a one-shot run, what the rules ask for: nobody is there to answer.
 - Refuse at once a request of the program that is not for a permission, so that the program never waits for an answer that will not come.
-- Say what the program of a CLI needs around it, whoever starts it: the destinations it must reach, the file that holds its login, the folder that holds its conversations, and the environment that keeps it from updating itself.
+- Say what the program of a CLI needs around it, whoever starts it: the destinations it must reach, the file that holds its login, the folder that holds its conversations, the environment that keeps it from updating itself, and the variables that would put its login elsewhere than under its home folder.
 
 An errand, on the account that a home folder holds, the same for Claude Code, Codex and Antigravity:
 
@@ -27,7 +27,7 @@ An errand, on the account that a home folder holds, the same for Claude Code, Co
 
 A run:
 
-- Start the program of a CLI that a description names, with the arguments of its conversation and the environment that keeps it from updating itself, once the files of its home folder are written. The folder, the home folder and the rest of the environment are those of the caller, unless the description names others.
+- Start the program of a CLI that a description names, with the arguments of its conversation and the environment that keeps it from updating itself, once the files of its home folder are written. The folder, the home folder and the rest of the environment are those of the caller, unless the description names others. A home folder that it names is where the program keeps everything: the variables that would put its login elsewhere are taken away.
 - Pass on what the library has no word for: arguments of the CLI's own, which follow the ones of the library.
 - Give the program one prompt, or all that the caller of a chat asks for, in the order it was asked: a message, the answer to a request for a permission, an interrupt.
 - Give the caller the events of the program in the order they came, then how the program ended.
@@ -95,7 +95,7 @@ The description holds what the library is given, under the same names:
 - `arguments` are arguments of the CLI's own, for what the library has no word for. They follow the ones that the library gives.
 - `[env]` holds variables to add to the environment of the command, which the program gets, or to give another value there.
 - `cwd` is the folder the program starts in, which is where the conversation takes place. Without it, that is the folder of the command. One that has no root starts where it is written, as `program` does.
-- `home` is the home folder of the program, where the files that set it to ask are written. Antigravity needs one of its own. One that has no root starts where it is written.
+- `home` is the home folder of the program, where it keeps its login and where the files that set it to ask are written. Antigravity needs one of its own. One that has no root starts where it is written.
 - `prompt` is the one prompt of a one-shot run. Without it, the run is a chat.
 - `[conversation]` holds `resume`, `instructions`, `model`, `effort`, `permissions` and `used`. All can be left out.
 - `used` holds the tokens that a conversation which is resumed used before, as the last count of its earlier runs said them: `input`, `cached`, `stored` and `output`. The count goes on from there. Codex counts the whole conversation itself, and is taken at its word.
@@ -462,5 +462,7 @@ fn main() {
     // What the program's environment holds, for the program to stay the
     // version that was started.
     assert_eq!(needs.no_update, [("DISABLE_AUTOUPDATER", "1")]);
+    // What it must not hold, for the login to be the one of its home folder.
+    assert_eq!(needs.elsewhere, ["CLAUDE_CONFIG_DIR"]);
 }
 ```

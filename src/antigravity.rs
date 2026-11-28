@@ -23,6 +23,7 @@ pub(crate) const NEEDS: Needs = Needs {
     login: ".gemini/antigravity-cli/antigravity-oauth-token",
     conversations: ".gemini/antigravity-cli/conversations",
     no_update: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
+    elsewhere: &[],
 };
 
 /// The arguments of a run, the files of its home folder, and how to speak

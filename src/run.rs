@@ -232,17 +232,23 @@ impl Run {
 impl Run {
     /// The program with these arguments, in the folder, the home folder and
     /// the environment of the run, with what keeps it from updating itself.
+    /// A home folder that the run names is the one where it keeps all it
+    /// keeps.
     fn command(&self, arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Command {
+        let needs = self.cli.needs();
         let mut program = Command::new(&self.program);
         program
             .args(arguments)
-            .envs(self.cli.needs().no_update.iter().copied())
+            .envs(needs.no_update.iter().copied())
             .envs(&self.env);
+        if let Some(home) = &self.home {
+            for variable in needs.elsewhere {
+                program.env_remove(variable);
+            }
+            program.env("HOME", home);
+        }
         if let Some(cwd) = &self.cwd {
             program.current_dir(cwd);
-        }
-        if let Some(home) = &self.home {
-            program.env("HOME", home);
         }
         program
     }

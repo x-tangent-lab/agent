@@ -68,6 +68,10 @@ pub struct Needs {
     /// The environment that keeps it from replacing itself with a newer
     /// version.
     pub no_update: &'static [(&'static str, &'static str)],
+    /// The variables of the environment that put its settings and its login
+    /// elsewhere than under its home folder. A run that names a home folder
+    /// runs without them.
+    pub elsewhere: &'static [&'static str],
 }
 
 /// How a CLI is used.

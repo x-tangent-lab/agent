@@ -22,6 +22,7 @@ pub(crate) const NEEDS: Needs = Needs {
     conversations: ".codex/sessions",
     // Codex has no variable for this.
     no_update: &[],
+    elsewhere: &["CODEX_HOME"],
 };
 
 /// The arguments of a run, and how to speak with its program. What the

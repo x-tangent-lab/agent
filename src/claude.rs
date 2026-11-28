@@ -19,6 +19,7 @@ pub(crate) const NEEDS: Needs = Needs {
     login: ".claude/.credentials.json",
     conversations: ".claude/projects",
     no_update: &[("DISABLE_AUTOUPDATER", "1")],
+    elsewhere: &["CLAUDE_CONFIG_DIR"],
 };
 
 /// The arguments of a run, and how to speak with its program.

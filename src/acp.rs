@@ -36,6 +36,7 @@ pub(crate) const NEEDS: Needs = Needs {
     login: "",
     conversations: "",
     no_update: &[],
+    elsewhere: &[],
 };
 
 /// How to speak with a program that the library knows by this protocol
