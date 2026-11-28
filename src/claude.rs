@@ -11,7 +11,8 @@ use crate::{Action, Chat, Conversation, End, Event, Limit, Needs, Setup, Usage};
 
 /// What its program needs around it.
 pub(crate) const NEEDS: Needs = Needs {
-    destinations: &[("api.anthropic.com", 443)],
+    // The program renews its login at the second one.
+    destinations: &[("api.anthropic.com", 443), ("platform.claude.com", 443)],
     login: ".claude/.credentials.json",
     conversations: ".claude/projects",
     no_update: &[("DISABLE_AUTOUPDATER", "1")],

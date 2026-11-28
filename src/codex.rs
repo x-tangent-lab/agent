@@ -13,7 +13,8 @@ use crate::{Action, Chat, Conversation, End, Event, Limit, Needs, Setup, Usage};
 
 /// What its program needs around it.
 pub(crate) const NEEDS: Needs = Needs {
-    destinations: &[("chatgpt.com", 443)],
+    // The program renews its login at the second one.
+    destinations: &[("chatgpt.com", 443), ("auth.openai.com", 443)],
     login: ".codex/auth.json",
     conversations: ".codex/sessions",
     // Codex has no variable for this.

@@ -402,7 +402,7 @@ fn main() {
     // What a program needs around it, to prepare before it starts.
     let needs = Cli::ClaudeCode.needs();
     // What a firewall or a proxy lets through.
-    assert_eq!(needs.destinations, [("api.anthropic.com", 443)]);
+    assert_eq!(needs.destinations, [("api.anthropic.com", 443), ("platform.claude.com", 443)]);
     // Where the login is, from the home folder of the user.
     assert_eq!(needs.login, ".claude/.credentials.json");
     // Where the conversations are kept, from that folder too: what a host
