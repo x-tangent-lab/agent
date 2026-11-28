@@ -48,18 +48,24 @@ fn arguments(conversation: &Conversation) -> Vec<String> {
         "--permission-prompt-tool=stdio",
     ];
     let mut arguments: Vec<String> = arguments.into_iter().map(String::from).collect();
+    arguments.extend(options(conversation));
+    arguments
+}
+
+/// The options of a conversation, which its screen takes too.
+pub(crate) fn options(conversation: &Conversation) -> Vec<String> {
     let options = [
         ("--resume", &conversation.resume),
         ("--append-system-prompt", &conversation.instructions),
         ("--model", &conversation.model),
         ("--effort", &conversation.effort),
     ];
-    for (option, value) in options {
-        if let Some(value) = value {
-            arguments.push(format!("{option}={value}"));
-        }
-    }
-    arguments
+    let given = options
+        .into_iter()
+        .filter_map(|(option, value)| Some((option, value.as_ref()?)));
+    given
+        .map(|(option, value)| format!("{option}={value}"))
+        .collect()
 }
 
 /// The action that the use of a tool stands for, or `None` for a tool that

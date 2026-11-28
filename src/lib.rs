@@ -38,6 +38,23 @@ pub enum Cli {
 }
 
 impl Cli {
+    /// The arguments that open the CLI's own screen for a conversation, as
+    /// when a person starts it in a terminal: the person types and
+    /// answers there. The rules of the conversation do not apply: the CLI
+    /// asks the person, as it is set to. The error names what this screen
+    /// has no place for.
+    pub fn screen(self, conversation: &Conversation) -> Result<Vec<String>, String> {
+        match self {
+            Cli::ClaudeCode => Ok(claude::options(conversation)),
+            Cli::Codex => Ok(codex::screen(conversation)),
+            Cli::Antigravity => antigravity::screen(conversation),
+            Cli::Acp => Err(
+                "an agent known by its protocol alone has no screen that the library knows of"
+                    .into(),
+            ),
+        }
+    }
+
     /// What the program of this CLI needs around it.
     pub fn needs(self) -> Needs {
         match self {

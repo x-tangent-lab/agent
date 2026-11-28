@@ -8,17 +8,22 @@ use std::env;
 use std::error::Error;
 use std::io::{self, BufRead, Write};
 use std::os::unix::process::ExitStatusExt;
-use std::process::ExitCode;
+use std::process::{ExitCode, ExitStatus};
 use std::thread;
 
 use agent::{Link, Operation, Request, Run, Speaker};
 
 fn main() -> ExitCode {
-    let verbs = ["run", "sign-in", "account", "sign-out"];
+    let verbs = ["run", "terminal", "sign-in", "account", "sign-out"];
     let chain = cli_support::chain("agent", &verbs, env::args_os().skip(1));
     let status = chain.map_err(Into::into).and_then(|(verb, chain)| {
         let run: Run = cli_support::described(&chain)?;
         match verb {
+            "terminal" => {
+                let shown = run.terminal();
+                let ended = shown.map_err(|error| format!("{}: {error}", run.program.display()))?;
+                Ok(status(ended))
+            }
             "sign-in" => errand(&run, Operation::SignIn),
             "account" => errand(&run, Operation::Read),
             "sign-out" => errand(&run, Operation::SignOut),
@@ -86,10 +91,14 @@ fn converse(run: &Run) -> Result<u8, Box<dyn Error>> {
         serde_json::to_writer(&mut printed, &event)?;
         writeln!(printed)?;
     }
-    let ended = running.ended()?;
+    Ok(status(running.ended()?))
+}
+
+/// The status to end with, which says how the program ended.
+fn status(ended: ExitStatus) -> u8 {
     let exited = ended.code().map(cli_support::exited);
     let signaled = || ended.signal().map(cli_support::signaled);
-    Ok(exited.or_else(signaled).unwrap_or(cli_support::FAILED))
+    exited.or_else(signaled).unwrap_or(cli_support::FAILED)
 }
 
 /// Reads the requests of a chat on the input of the command, one on each

@@ -31,6 +31,7 @@ A run:
 - Pass on what the library has no word for: arguments of the CLI's own, which follow the ones of the library.
 - Give the program one prompt, or all that the caller of a chat asks for, in the order it was asked: a message, the answer to a request for a permission, an interrupt.
 - Give the caller the events of the program in the order they came, then how the program ended.
+- Or open the CLI's own screen in the terminal of the caller, and wait for the person to leave it.
 - Wait on neither side: a program that writes before it reads, or that never reads, holds nothing up.
 - End a chat when the caller lets go of it, and cut nothing short: the turns that were asked for run to their end first, whatever the program does when its input ends. What the agent asks for meanwhile is denied, since nobody is left to answer.
 - Leave nothing behind. The program runs in a process group of its own, and what it started and left there is killed when the program has ended, when the caller lets go of the run, and when the caller itself is gone, however that happened.
@@ -46,6 +47,8 @@ It speaks to each CLI in two modes: a chat, of many turns, with permissions and 
 | Any other agent of that protocol | Its program with the arguments of the caller |
 
 Each CLI also has a form for one prompt, which the crate does not use, so that a one-shot run goes as a chat does: Claude Code's print mode takes the prompt as plain text, Codex has `codex exec`, and Antigravity has `agy --print`.
+
+A third mode is the CLI's own screen, as when a person starts it in a terminal: a run opens it in the terminal of the caller, with the model, the instructions, the effort and the conversation to resume, and the person types and answers there. The rules do not apply to it, since the library sees nothing of it: the CLI asks the person, as it is set to. Antigravity's screen has no place for instructions or for an effort, and the run refuses them.
 
 An errand goes through these programs:
 
@@ -80,11 +83,12 @@ How each CLI is set to ask before everything:
 
 ## The command
 
-`agent run` does a run from the description that follows it as a chain, which the `cli-support` crate reads: TOML files and operations on single keys, applied in order. `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder of that run, with its program.
+`agent run` does a run from the description that follows it as a chain, which the `cli-support` crate reads: TOML files and operations on single keys, applied in order. `agent terminal` opens the CLI's own screen for the same description. `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder of that run, with its program.
 
 ```text
 agent run agent.toml
 agent run agent.toml prompt="Which planet is the largest?" conversation.model=haiku
+agent terminal agent.toml conversation.resume=0b0d
 agent sign-in agent.toml home=agents/reviewer
 ```
 
@@ -133,7 +137,7 @@ An errand prints what came of it as one line of JSON: `"signed-in"`, `"signed-ou
 
 - End a process that has left the process group of the program, which a process does by starting a group or a session of its own.
 - Limit how long a run takes.
-- Run the screen of a CLI in a terminal.
+- See what happens in the screen of a CLI, or decide what the agent does there.
 - Know what an agent needs around it when it is known by its protocol alone: the destinations it must reach, where its login is, and what keeps it from updating itself. Nor do an errand on its account: the protocol names no way to sign in from another machine, and no limits of a plan.
 - Change the account of a home by itself, or copy a login from one home to another: Claude Code and Codex replace the token that renews a login each time they renew it, so that two copies log each other out.
 - Keep Antigravity's login in its home folder on a machine that runs a keyring, such as a desktop: it keeps it there, where every home finds the same one. A sandbox has none.
@@ -443,6 +447,13 @@ fn main() {
     // The turn ends, and the caller may send the next message.
     let end = "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"status\":\"completed\"}}}\n";
     assert_eq!(session.read(end.as_bytes()).events, [Event::Ended(End::Done)]);
+
+    // The CLI's own screen, which a person uses in a terminal, takes what
+    // a conversation is opened with as its arguments.
+    let screen = Cli::Codex.screen(&conversation).unwrap();
+    assert_eq!(screen, Vec::<String>::new());
+    let resumed = Conversation { resume: Some("7f3a".into()), ..conversation.clone() };
+    assert_eq!(Cli::Codex.screen(&resumed).unwrap(), ["resume", "7f3a"]);
 
     // Antigravity reads that it is to ask before everything from files of
     // its home folder, which the caller writes before it starts it.

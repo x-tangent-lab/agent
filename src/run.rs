@@ -253,6 +253,20 @@ impl Run {
         program
     }
 
+    /// Opens the CLI's own screen in the terminal of the caller, for the
+    /// conversation of the run, and waits for the person to leave it. The
+    /// program has the terminal, and stays in the group of the caller that
+    /// the terminal serves: what it starts there is the person's. Its
+    /// prompt does not count.
+    pub fn terminal(&self) -> io::Result<ExitStatus> {
+        let arguments = self
+            .cli
+            .screen(&self.conversation)
+            .map_err(io::Error::other)?;
+        let mut program = self.command(arguments);
+        program.args(&self.arguments).status()
+    }
+
     /// Starts an errand on the account of the home folder of the run, with
     /// its program, its folder and its environment. Its conversation, its
     /// prompt and the arguments of the CLI's own do not count. What the

@@ -48,6 +48,30 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
     }
 }
 
+/// The arguments that open its screen for a conversation: what a thread
+/// takes in its request, as settings.
+pub(crate) fn screen(conversation: &Conversation) -> Vec<String> {
+    let mut arguments = Vec::new();
+    if conversation.resume.is_some() {
+        arguments.push("resume".to_owned());
+    }
+    if let Some(model) = &conversation.model {
+        arguments.push(format!("--model={model}"));
+    }
+    let settings = [
+        ("model_reasoning_effort", &conversation.effort),
+        ("developer_instructions", &conversation.instructions),
+    ];
+    for (key, value) in settings {
+        if let Some(value) = value {
+            // A text in JSON is one in TOML too.
+            arguments.push(format!("--config={key}={}", json!(value)));
+        }
+    }
+    arguments.extend(conversation.resume.clone());
+    arguments
+}
+
 /// The id of the request that starts the exchange.
 const INITIALIZE: u64 = 0;
 /// The id of the request that opens the thread.

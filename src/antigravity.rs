@@ -59,6 +59,24 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
     }
 }
 
+/// The arguments that open its screen for a conversation. It has no place
+/// there for instructions or for an effort.
+pub(crate) fn screen(conversation: &Conversation) -> Result<Vec<String>, String> {
+    if conversation.instructions.is_some() || conversation.effort.is_some() {
+        return Err("Antigravity's screen takes no instructions and no effort".into());
+    }
+    let options = [
+        ("--model", &conversation.model),
+        ("--conversation", &conversation.resume),
+    ];
+    let given = options
+        .into_iter()
+        .filter_map(|(option, value)| Some((option, value.as_ref()?)));
+    Ok(given
+        .map(|(option, value)| format!("{option}={value}"))
+        .collect())
+}
+
 /// The files that set Antigravity to ask before every action, which it
 /// reads from its home folder alone. It never asks before a search of the
 /// web: a hook stops each one, unless the agent may search.
