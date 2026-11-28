@@ -7,9 +7,12 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::rules::plain;
-use crate::{Action, Chat, Conversation, End, Event, Limit, Needs, Setup, Usage};
+use crate::{
+    Action, Chat, Conversation, End, Event, Limit, Needs, Operation, Outcome, Setup, Usage,
+};
 
 /// What its program needs around it.
 pub(crate) const NEEDS: Needs = Needs {
@@ -48,6 +51,73 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
 const INITIALIZE: u64 = 0;
 /// The id of the request that opens the thread.
 const OPEN: u64 = 1;
+/// The id of the request that reads the account.
+const ACCOUNT: u64 = 1;
+/// The id of the request that reads the limits of the plan.
+const LIMITS: u64 = 2;
+
+/// The messages that start the exchange.
+fn initialize() -> [Value; 2] {
+    let client = json!({
+        "name": env!("CARGO_PKG_NAME"),
+        "title": null,
+        "version": env!("CARGO_PKG_VERSION"),
+    });
+    let initialize = json!({"clientInfo": client, "capabilities": null});
+    [
+        json!({"id": INITIALIZE, "method": "initialize", "params": initialize}),
+        json!({"method": "initialized"}),
+    ]
+}
+
+/// How Codex does an errand on the account of its home folder. A sign-in
+/// shows a code to type on the page, and so needs no port of this machine
+/// that a browser comes back to. A sign-in or a sign-out also cancels the
+/// login that the home held, on the servers of OpenAI.
+pub(crate) fn errand(operation: Operation) -> Way {
+    let way = |arguments: &[&str], outcome| Way {
+        arguments: arguments
+            .iter()
+            .map(|argument| (*argument).to_owned())
+            .collect(),
+        opening: Vec::new(),
+        typed: false,
+        outcome,
+    };
+    match operation {
+        Operation::SignIn => Way {
+            typed: true,
+            ..way(&["login", "--device-auth"], account::signed_in)
+        },
+        Operation::Read => {
+            let read = |id, method| json!({"id": id, "method": method, "params": {}});
+            let mut opening = initialize().to_vec();
+            opening.push(read(ACCOUNT, "account/read"));
+            opening.push(read(LIMITS, "account/rateLimits/read"));
+            Way {
+                opening,
+                ..way(&["app-server"], read_account)
+            }
+        }
+        Operation::SignOut => way(&["logout"], account::signed_out),
+    }
+}
+
+/// The account that the app server read, and the limits of its plan.
+fn read_account(heard: &Heard, _: bool) -> Result<Outcome, String> {
+    if heard.answer(ACCOUNT)?["account"].is_null() {
+        return Ok(Outcome::SignedOut);
+    }
+    let reported = heard.answer(LIMITS)?;
+    let each = reported["rateLimitsByLimitId"].as_object();
+    let snapshots = each.map_or_else(
+        || vec![&reported["rateLimits"]],
+        |each| each.values().collect(),
+    );
+    Ok(Outcome::Limits(
+        snapshots.into_iter().flat_map(limits).collect(),
+    ))
+}
 
 /// The request that opens the thread of a conversation, new or resumed.
 fn open(conversation: &Conversation) -> Value {
@@ -199,14 +269,6 @@ impl Threaded {
                 events.push(usage(&params["tokenUsage"]["total"]));
                 true
             }
-            "account/rateLimits/updated" => {
-                let limits = limits(&params["rateLimits"]);
-                let any = !limits.is_empty();
-                if any {
-                    events.push(Event::Limits(limits));
-                }
-                any
-            }
             // The server no longer waits for this answer.
             "serverRequest/resolved" => {
                 self.asked.remove(&params["requestId"].to_string());
@@ -289,17 +351,9 @@ impl Chat for Threaded {
     fn opening(&mut self) -> Vec<Value> {
         self.sent.insert(INITIALIZE, Sent::Initialize);
         self.sent.insert(OPEN, Sent::Open);
-        let client = json!({
-            "name": env!("CARGO_PKG_NAME"),
-            "title": null,
-            "version": env!("CARGO_PKG_VERSION"),
-        });
-        let initialize = json!({"clientInfo": client, "capabilities": null});
-        vec![
-            json!({"id": INITIALIZE, "method": "initialize", "params": initialize}),
-            json!({"method": "initialized"}),
-            self.open.clone(),
-        ]
+        let mut opening = initialize().to_vec();
+        opening.push(self.open.clone());
+        opening
     }
 
     fn message(&mut self, text: &str) -> Vec<Value> {
@@ -504,15 +558,17 @@ fn usage(counts: &Value) -> Event {
     })
 }
 
-/// The limits of the plan that the server reports.
-fn limits(reported: &Value) -> Vec<Limit> {
+/// The limits of one snapshot that the server reports: those of the plan,
+/// or those of the models that a name covers.
+fn limits(snapshot: &Value) -> Vec<Limit> {
     let limit = |window: &Value| {
         Some(Limit {
+            covers: snapshot["limitName"].as_str().map(str::to_owned),
             window_minutes: window["windowDurationMins"].as_u64(),
             used: window["usedPercent"].as_f64()? / 100.0,
-            resets_at: window["resetsAt"].as_u64()?,
+            resets_at: window["resetsAt"].as_u64(),
         })
     };
-    let windows = [&reported["primary"], &reported["secondary"]];
+    let windows = [&snapshot["primary"], &snapshot["secondary"]];
     windows.into_iter().filter_map(limit).collect()
 }

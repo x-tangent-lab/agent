@@ -24,6 +24,10 @@ environment.
 The message `ask` makes it ask for a permission and say the answer, the
 message `probe` makes it ask for something that nobody grants and say the
 answer, and the message `wait` makes it wait for an interrupt.
+
+As `claude auth login`, it shows a link as a terminal does, and takes the
+code `a1b2#c3d4`. As `claude auth logout`, it signs out. With the prompt
+`/usage`, it reports the limits of a plan.
 """
 
 import fcntl
@@ -109,6 +113,27 @@ def chat(lines):
             say(answer(text))
             finish()
 
+
+if sys.argv[1:3] == ["auth", "login"]:
+    url = "https://claude.ai/oauth/authorize?code=true"
+    print("If the browser didn't open, visit:")
+    print(f"\x1b]8;;{url}\x07{url}\x1b]8;;\x07")
+    print("Paste code here if prompted > ", end="", flush=True)
+    if sys.stdin.readline().strip() != "a1b2#c3d4":
+        sys.exit("Couldn't log in: That code wasn't accepted.")
+    print("Login successful.")
+    sys.exit()
+if sys.argv[1:3] == ["auth", "logout"]:
+    print("Successfully logged out from your Anthropic account.")
+    sys.exit()
+if "/usage" in sys.argv:
+    limits = [
+        {"kind": "session", "percent": 40, "resets_at": "2026-11-28T10:00:00Z", "scope": None},
+        {"kind": "weekly_all", "percent": 50, "resets_at": "2026-12-02T06:00:00Z", "scope": None},
+    ]
+    write({"type": "assistant", "usage_report": {"rate_limits": {"limits": limits}}})
+    write({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0})
+    sys.exit()
 
 option = "--append-system-prompt="
 instructions = [argument for argument in sys.argv if argument.startswith(option)]

@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod account;
 mod acp;
 mod antigravity;
 mod claude;
@@ -15,8 +16,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+pub use crate::account::{Errand, Link, Operation, Outcome};
 pub use crate::rules::{Action, Covers, Permissions, Rule, Ruling};
-pub use crate::run::{Request, Run, Running, Speaker};
+pub use crate::run::{Doing, Request, Run, Running, Speaker};
 
 /// The CLI of a coding agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,9 +55,9 @@ impl Cli {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Needs {
     /// The destinations it must reach when its login is the one of a
-    /// subscription, each as a host and a port: to work, and to renew its
-    /// login. It asks for others, such as those of its telemetry, and works
-    /// without them.
+    /// subscription, each as a host and a port: to work, to renew its login,
+    /// and for the errands on its account. It asks for others, such as those
+    /// of its telemetry, and works without them.
     pub destinations: &'static [(&'static str, u16)],
     /// The file that holds its login on Linux, from the home folder of the
     /// user it runs as. It keeps its settings under that home folder too.
@@ -156,8 +158,6 @@ pub enum Event {
     /// The tokens that the conversation used so far, from its start,
     /// earlier runs of its program included.
     Usage(Usage),
-    /// How much of the account's plan is used.
-    Limits(Vec<Limit>),
     /// The turn is over.
     Ended(End),
     /// A message that has no meaning in these terms, as the program wrote
@@ -205,17 +205,21 @@ impl Usage {
     }
 }
 
-/// One limit of the account's plan.
+/// One limit of the plan of an account.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Limit {
+    /// The models it covers, as the CLI names them. `None` covers the
+    /// whole plan.
+    pub covers: Option<String>,
     /// The length of the window the limit counts over, in minutes, when
     /// the CLI says it.
     pub window_minutes: Option<u64>,
     /// The share of the limit that is used, from 0 to 1.
     pub used: f64,
-    /// When the window starts again, in seconds since 1970.
-    pub resets_at: u64,
+    /// When the window starts again, in seconds since 1970, when the CLI
+    /// says it. A window that has not started has no end yet.
+    pub resets_at: Option<u64>,
 }
 
 /// What a program said, and what to write back to it.

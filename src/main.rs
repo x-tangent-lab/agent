@@ -1,31 +1,73 @@
 //! The `agent` command: runs the program of a CLI as its chain of files
 //! and operations describes, and prints what the agent says, one event on
-//! each line. In a chat, it reads
-//! what to ask of the agent on its input, one request on each line.
+//! each line. In a chat, it reads what to ask of the agent on its input,
+//! one request on each line. Or it does an errand on the account of the
+//! home folder that the chain names, and prints what came of it.
 
 use std::env;
 use std::error::Error;
-use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitCode;
 use std::thread;
 
-use agent::{Request, Run, Speaker};
+use agent::{Link, Operation, Request, Run, Speaker};
 
 fn main() -> ExitCode {
-    let chain = cli_support::chain("agent", &["run"], env::args_os().skip(1));
-    let status = chain.map_err(Into::into).and_then(|(_, chain)| run(&chain));
+    let verbs = ["run", "sign-in", "account", "sign-out"];
+    let chain = cli_support::chain("agent", &verbs, env::args_os().skip(1));
+    let status = chain.map_err(Into::into).and_then(|(verb, chain)| {
+        let run: Run = cli_support::described(&chain)?;
+        match verb {
+            "sign-in" => errand(&run, Operation::SignIn),
+            "account" => errand(&run, Operation::Read),
+            "sign-out" => errand(&run, Operation::SignOut),
+            _ => converse(&run),
+        }
+    });
     ExitCode::from(status.unwrap_or_else(|error| {
         eprintln!("agent: {error}");
         cli_support::FAILED
     }))
 }
 
-/// Runs what a chain describes, and returns the status to end with, which
-/// says how the program ended.
-fn run(chain: &[OsString]) -> Result<u8, Box<dyn Error>> {
-    let run: Run = cli_support::described(chain)?;
+/// Does an errand on the account of the home folder of a run, and prints
+/// what came of it as a line of JSON. A sign-in prints where to sign in
+/// first, and reads on the input of the command the code that its page
+/// gives, when it gives one. Returns the status to end with: 1 when the
+/// errand failed, whose reason is said.
+fn errand(run: &Run, operation: Operation) -> Result<u8, Box<dyn Error>> {
+    let started = run.errand(operation);
+    let doing = started.map_err(|error| format!("{}: {error}", run.program.display()))?;
+    let mut printed = io::stdout().lock();
+    if let Some(link) = doing.link() {
+        #[derive(serde::Serialize)]
+        struct Said<'a> {
+            link: &'a Link,
+        }
+        writeln!(printed, "{}", serde_json::to_string(&Said { link: &link })?)?;
+        printed.flush()?;
+        if link.code.is_none() {
+            let mut code = String::new();
+            io::stdin().read_line(&mut code)?;
+            doing.code(&code);
+        }
+    }
+    match doing.ended()? {
+        Ok(outcome) => {
+            writeln!(printed, "{}", serde_json::to_string(&outcome)?)?;
+            Ok(0)
+        }
+        Err(reason) => {
+            eprintln!("agent: {reason}");
+            Ok(1)
+        }
+    }
+}
+
+/// Runs a conversation, and returns the status to end with, which says how
+/// the program ended.
+fn converse(run: &Run) -> Result<u8, Box<dyn Error>> {
     let started = run.start();
     let (speaker, mut running) =
         started.map_err(|error| format!("{}: {error}", run.program.display()))?;

@@ -1,17 +1,20 @@
 //! A run of the program of a CLI: starts it, carries bytes between it and
-//! the session that speaks to it, and tells the caller what it says.
+//! the session or the errand that speaks to it, and tells the caller what
+//! it says.
 //!
 //! Nothing here waits on one side while the other has something to say: a
 //! program that writes before it reads, or that never reads, holds nothing
 //! up.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::{self, ErrorKind, PipeReader, PipeWriter, Read, Write, pipe};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::{env, fs};
 
@@ -20,7 +23,7 @@ use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open};
 
-use crate::{Cli, Conversation, Decision, Event, Mode, Session};
+use crate::{Cli, Conversation, Decision, Errand, Event, Link, Mode, Operation, Outcome, Session};
 
 /// A run of the program of a CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,20 +191,11 @@ impl Run {
                 let (carrier, group) = given.recv().map_err(io::Error::other)?;
                 carrier.run(group)
             })?;
-        let mut program = Command::new(&self.program);
+        let mut program = self.command(session.arguments());
         program
-            .args(session.arguments())
             .args(&self.arguments)
-            .envs(self.cli.needs().no_update.iter().copied())
-            .envs(&self.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        if let Some(cwd) = &self.cwd {
-            program.current_dir(cwd);
-        }
-        if let Some(home) = &self.home {
-            program.env("HOME", home);
-        }
         let mut group = Group::start(&mut program)?;
         let (ended, input, output) = match watch(&mut group.program) {
             Ok(watched) => watched,
@@ -232,6 +226,169 @@ impl Run {
             carrier: Some(carrier),
         };
         Ok((speaker, running))
+    }
+}
+
+impl Run {
+    /// The program with these arguments, in the folder, the home folder and
+    /// the environment of the run, with what keeps it from updating itself.
+    fn command(&self, arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Command {
+        let mut program = Command::new(&self.program);
+        program
+            .args(arguments)
+            .envs(self.cli.needs().no_update.iter().copied())
+            .envs(&self.env);
+        if let Some(cwd) = &self.cwd {
+            program.current_dir(cwd);
+        }
+        if let Some(home) = &self.home {
+            program.env("HOME", home);
+        }
+        program
+    }
+
+    /// Starts an errand on the account of the home folder of the run, with
+    /// its program, its folder and its environment. Its conversation, its
+    /// prompt and the arguments of the CLI's own do not count. What the
+    /// program writes on its standard error is read with what it writes on
+    /// its standard output.
+    pub fn errand(&self, operation: Operation) -> io::Result<Doing> {
+        let Some(errand) = Errand::new(self.cli, operation) else {
+            let none = "has no errand on an account that the library knows of";
+            return Err(io::Error::other(format!("{:?} {none}", self.cli)));
+        };
+        let (mut output, written) = pipe()?;
+        let mut program = self.command(errand.arguments());
+        program
+            .stdin(Stdio::piped())
+            .stdout(written.try_clone()?)
+            .stderr(written);
+        let mut group = Group::start(&mut program)?;
+        // The command holds ends of the pipe, which would keep it open.
+        drop(program);
+        let input = group.program.stdin.take();
+        let shared = Arc::new(Mutex::new(Errands { errand, input }));
+        let opening = lock(&shared).errand.opening();
+        lock(&shared).write(&opening);
+        let (told, links) = mpsc::channel();
+        let reading = Arc::clone(&shared);
+        let reader = thread::Builder::new()
+            .name("agent errand".into())
+            .spawn(move || {
+                let mut bytes = vec![0; 64 * 1024];
+                let mut told = Some(told);
+                loop {
+                    let length = match output.read(&mut bytes) {
+                        Ok(0) => return,
+                        Ok(length) => length,
+                        Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                        Err(_) => return,
+                    };
+                    let mut shared = lock(&reading);
+                    shared.errand.read(&bytes[..length]);
+                    shared.write(&[]);
+                    if let Some(link) = shared.errand.link().filter(|_| told.is_some()) {
+                        let _ = told.take().map(|told| told.send(link.clone()));
+                    }
+                }
+            });
+        let reader = match reader {
+            Ok(reader) => reader,
+            Err(error) => {
+                let _ = group.end();
+                return Err(error);
+            }
+        };
+        Ok(Doing {
+            shared,
+            links,
+            group: Some(group),
+            reader: Some(reader),
+        })
+    }
+}
+
+/// An errand on the account of a home folder that has started.
+///
+/// It leaves nothing behind, as a [`Running`] does: dropping it kills the
+/// program and what it started, and returns once that is done.
+#[derive(Debug)]
+pub struct Doing {
+    shared: Arc<Mutex<Errands>>,
+    /// Where to sign in, once the program of a sign-in has said it.
+    links: Receiver<Link>,
+    group: Option<Group>,
+    /// The thread that reads what the program writes.
+    reader: Option<JoinHandle<()>>,
+}
+
+/// An errand and the input of its program, which the caller and the thread
+/// that reads the program both write to.
+#[derive(Debug)]
+struct Errands {
+    errand: Errand,
+    /// The program's standard input, until nothing more goes to it.
+    input: Option<ChildStdin>,
+}
+
+impl Errands {
+    /// Writes bytes to the program, if it still takes any, and closes its
+    /// input once the errand has nothing more to write.
+    fn write(&mut self, bytes: &[u8]) {
+        if let Some(input) = &mut self.input
+            && input.write_all(bytes).is_err()
+        {
+            self.input = None;
+        }
+        if self.errand.done_writing() {
+            self.input = None;
+        }
+    }
+}
+
+/// The errand, whatever became of a thread that held it.
+fn lock(shared: &Mutex<Errands>) -> MutexGuard<'_, Errands> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Doing {
+    /// Waits for where to sign in, which the program of a sign-in says
+    /// first. It is `None` once the program has ended without saying it, as
+    /// the program of another errand does.
+    pub fn link(&self) -> Option<Link> {
+        self.links.recv().ok()
+    }
+
+    /// Gives the program of a sign-in the code that its page gave.
+    pub fn code(&self, code: &str) {
+        let mut shared = lock(&self.shared);
+        let bytes = shared.errand.code(code);
+        shared.write(&bytes);
+    }
+
+    /// Waits for the program to end by itself, and says what came of the
+    /// errand, or why it failed. Nothing of it is left then.
+    pub fn ended(mut self) -> io::Result<Result<Outcome, String>> {
+        let group = self
+            .group
+            .take()
+            .ok_or_else(|| io::Error::other("the errand is over"))?;
+        let ended = group.wait()?;
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        Ok(lock(&self.shared).errand.outcome(ended.success()))
+    }
+}
+
+impl Drop for Doing {
+    fn drop(&mut self) {
+        if let Some(group) = self.group.take() {
+            let _ = group.end();
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
     }
 }
 
@@ -286,6 +443,7 @@ fn watch(program: &mut Child) -> io::Result<(OwnedFd, ChildStdin, ChildStdout)> 
 /// A program in a process group of its own, which holds all that the
 /// program starts and that does not leave it, with what ends that group
 /// when the caller itself is gone.
+#[derive(Debug)]
 struct Group {
     program: Child,
     /// A shell that waits on a pipe of the caller. A word on the pipe
@@ -331,6 +489,22 @@ impl Group {
                 Err(error)
             }
         }
+    }
+
+    /// Waits for the program to end by itself, then kills what is left of
+    /// the group, and returns how the program ended.
+    fn wait(self) -> io::Result<ExitStatus> {
+        let waited =
+            pidfd_open(Pid::from_child(&self.program), PidfdFlags::empty()).and_then(|ended| {
+                loop {
+                    match poll(&mut [PollFd::new(&ended, PollFlags::IN)], None) {
+                        Err(Errno::INTR) => {}
+                        waited => return waited.map(|_| ()),
+                    }
+                }
+            });
+        let ended = self.end();
+        waited.map_err(io::Error::from).and(ended)
     }
 
     /// Kills what is left of the group, and returns how the program ended.

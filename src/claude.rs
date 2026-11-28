@@ -6,8 +6,11 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use crate::account::{self, Heard, Way};
 use crate::json::text;
-use crate::{Action, Chat, Conversation, End, Event, Limit, Needs, Setup, Usage};
+use crate::{
+    Action, Chat, Conversation, End, Event, Limit, Needs, Operation, Outcome, Setup, Usage,
+};
 
 /// What its program needs around it.
 pub(crate) const NEEDS: Needs = Needs {
@@ -229,10 +232,6 @@ fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
                 });
             }
         }
-        "rate_limit_event" => match limits(&message["rate_limit_info"]["unifiedWindows"]) {
-            Some(limits) => events.push(Event::Limits(limits)),
-            None => events.push(Event::Other(message.clone())),
-        },
         "result" => {
             events.push(Event::Usage(usage(message)));
             let failed = message["is_error"].as_bool().unwrap_or(false)
@@ -281,22 +280,73 @@ fn usage(result: &Value) -> Usage {
     }
 }
 
-/// The limits of the plan, or `None` when `windows` holds none.
-fn limits(windows: &Value) -> Option<Vec<Limit>> {
-    let limits: Vec<Limit> = windows
-        .as_object()?
+/// How Claude Code does an errand on the account of its home folder. A
+/// sign-in shows a code on the page, which goes back to its program. A
+/// sign-out also cancels the login on the servers of Anthropic.
+pub(crate) fn errand(operation: Operation) -> Way {
+    let (arguments, outcome): (&[&str], fn(&Heard, bool) -> _) = match operation {
+        Operation::SignIn => (&["auth", "login"], account::signed_in),
+        // The report of the usage of the plan, which takes no turn and no
+        // token.
+        Operation::Read => (
+            &[
+                "--print",
+                "/usage",
+                "--output-format=stream-json",
+                "--verbose",
+            ],
+            read_account,
+        ),
+        Operation::SignOut => (&["auth", "logout"], account::signed_out),
+    };
+    Way {
+        arguments: arguments
+            .iter()
+            .map(|argument| (*argument).to_owned())
+            .collect(),
+        opening: Vec::new(),
+        typed: false,
+        outcome,
+    }
+}
+
+/// The account, from the report of the usage of its plan, which a home
+/// that is signed out does not get.
+fn read_account(heard: &Heard, succeeded: bool) -> Result<Outcome, String> {
+    let messages = heard
+        .lines
         .iter()
-        .filter_map(|(name, window)| {
-            Some(Limit {
-                window_minutes: match name.as_str() {
-                    "five_hour" => Some(5 * 60),
-                    "seven_day" => Some(7 * 24 * 60),
-                    _ => None,
-                },
-                used: window["utilization"].as_f64()?,
-                resets_at: window["resetsAt"].as_u64()?,
-            })
-        })
-        .collect();
-    (!limits.is_empty()).then_some(limits)
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    let mut reports =
+        messages.filter_map(|mut message| message.get_mut("usage_report").map(Value::take));
+    match reports.next() {
+        None if succeeded => Ok(Outcome::SignedOut),
+        None => Err(heard.reason()),
+        // It reports none when it cannot reach its servers.
+        Some(report) => match report["rate_limits"]["limits"].as_array() {
+            Some(limits) => Ok(Outcome::Limits(limits.iter().filter_map(limit).collect())),
+            None => Err("Claude Code could not read the limits of the plan".to_owned()),
+        },
+    }
+}
+
+/// One limit of the plan, as the report of its usage gives it.
+fn limit(reported: &Value) -> Option<Limit> {
+    let scope = &reported["scope"];
+    let names = [&scope["model"], &scope["surface"]].into_iter();
+    let covers = names
+        .filter_map(|named| named["display_name"].as_str())
+        .next();
+    let kind = text(reported, "kind");
+    Some(Limit {
+        covers: covers.map(str::to_owned),
+        // A session is the window of five hours.
+        window_minutes: match kind {
+            "session" => Some(5 * 60),
+            _ if kind.starts_with("weekly") => Some(7 * 24 * 60),
+            _ => None,
+        },
+        used: reported["percent"].as_f64()? / 100.0,
+        resets_at: reported["resets_at"].as_str().and_then(account::seconds),
+    })
 }

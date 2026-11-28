@@ -125,6 +125,13 @@ pub(crate) fn chat(conversation: &Conversation, agent: Agent) -> Box<dyn Chat + 
 
 /// The id of the request that starts the exchange.
 const INITIALIZE: u64 = 0;
+
+/// The request that starts the exchange.
+pub(crate) fn initialize() -> Value {
+    let client = json!({"name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION")});
+    let params = json!({"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": client});
+    request(INITIALIZE, "initialize", params)
+}
 /// The id of the request that opens the session.
 const OPEN: u64 = 1;
 
@@ -145,7 +152,7 @@ fn open(conversation: &Conversation, meta: Option<Value>) -> Value {
     request(OPEN, method, params)
 }
 
-fn request(id: u64, method: &str, params: Value) -> Value {
+pub(crate) fn request(id: u64, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }
 
@@ -381,9 +388,7 @@ impl Sessions {
 
 impl Chat for Sessions {
     fn opening(&mut self) -> Vec<Value> {
-        let client = json!({"name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION")});
-        let params = json!({"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": client});
-        vec![request(INITIALIZE, "initialize", params), self.open.clone()]
+        vec![initialize(), self.open.clone()]
     }
 
     fn message(&mut self, text: &str) -> Vec<Value> {

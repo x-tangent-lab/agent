@@ -137,7 +137,6 @@ fn kinds(events: &[Event]) -> String {
         Event::ToolResult { .. } => Some("ToolResult"),
         Event::Permission { .. } => Some("Permission"),
         Event::Usage(_) => Some("Usage"),
-        Event::Limits(_) => Some("Limits"),
         Event::Ended(End::Done) => Some("Done"),
         Event::Ended(End::Interrupted) => Some("Interrupted"),
         Event::Ended(End::Failed(_)) => Some("Failed"),
@@ -155,8 +154,8 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::OneShot,
         "claude-one-shot",
         [
-            "Conversation ToolCall Limits ToolResult Text Usage Done",
-            "Conversation Text Limits Usage Done",
+            "Conversation ToolCall ToolResult Text Usage Done",
+            "Conversation Text Usage Done",
         ],
     ),
     (
@@ -165,10 +164,10 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::Chat,
         "claude-chat",
         [
-            "Conversation ToolCall Permission Limits ToolResult Text Usage Done \
+            "Conversation ToolCall Permission ToolResult Text Usage Done \
              ToolCall Permission ToolResult Text Usage Done \
              Text Usage Interrupted",
-            "Conversation Text Limits Usage Done",
+            "Conversation Text Usage Done",
         ],
     ),
     (
@@ -198,8 +197,8 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::OneShot,
         "codex-one-shot",
         [
-            "Conversation Text ToolCall ToolResult Usage Limits Text Usage Limits Done",
-            "Conversation Usage Text Usage Limits Done",
+            "Conversation Text ToolCall ToolResult Usage Text Usage Done",
+            "Conversation Usage Text Usage Done",
         ],
     ),
     (
@@ -208,11 +207,11 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::Chat,
         "codex-chat",
         [
-            "Conversation Text ToolCall Permission ToolResult Usage Limits Text Usage Limits \
-             Done Text ToolCall Permission ToolResult Usage Limits Text Usage Limits Done \
+            "Conversation Text ToolCall Permission ToolResult Usage Text Usage \
+             Done Text ToolCall Permission ToolResult Usage Text Usage Done \
              Interrupted",
             // Codex tells the count of the conversation again when it resumes.
-            "Conversation Usage Text Usage Limits Done",
+            "Conversation Usage Text Usage Done",
         ],
     ),
 ];

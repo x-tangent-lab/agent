@@ -6,16 +6,19 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use crate::account::{self, Heard, Way};
 use crate::acp::{self, Agent};
 use crate::json::text;
-use crate::{Action, Conversation, Needs, Setup};
+use crate::{Action, Conversation, Limit, Needs, Operation, Outcome, Setup};
 
 /// What its program needs around it.
 pub(crate) const NEEDS: Needs = Needs {
-    // The program renews its login at the second one each time it starts.
+    // The program renews its login at the second one each time it starts,
+    // and reads the limits of the plan at the third.
     destinations: &[
         ("daily-cloudcode-pa.googleapis.com", 443),
         ("oauth2.googleapis.com", 443),
+        ("www.googleapis.com", 443),
     ],
     login: ".gemini/antigravity-cli/antigravity-oauth-token",
     conversations: ".gemini/antigravity-cli/conversations",
@@ -105,4 +108,69 @@ fn action(call: &Value) -> Option<Action> {
         _ => None,
     };
     known.or_else(|| acp::action(call))
+}
+
+/// The id of the request that signs out.
+const LOGOUT: u64 = 1;
+
+/// How Antigravity does an errand on the account of its home folder. A
+/// sign-in shows a code on the page, which goes back to its program, and a
+/// sign-out is the one of the protocol.
+pub(crate) fn errand(operation: Operation) -> Way {
+    let way = |arguments: &[&str], opening, outcome| Way {
+        arguments: arguments
+            .iter()
+            .map(|argument| (*argument).to_owned())
+            .collect(),
+        opening,
+        typed: false,
+        outcome,
+    };
+    match operation {
+        Operation::SignIn => way(&["acp", "--login"], Vec::new(), account::signed_in),
+        // A report in text, the one form that it has.
+        Operation::Read => way(&["--print", "/usage"], Vec::new(), read_account),
+        Operation::SignOut => {
+            let logout = acp::request(LOGOUT, "logout", json!({}));
+            way(&["acp"], vec![acp::initialize(), logout], signed_out)
+        }
+    }
+}
+
+/// The outcome of a sign-out, by the answer to the request.
+fn signed_out(heard: &Heard, _: bool) -> Result<Outcome, String> {
+    heard.answer(LOGOUT).map(|_| Outcome::SignedOut)
+}
+
+/// The account, from the report of the usage of its plan: one line for
+/// each limit. For a home that is signed out, the program says that it
+/// needs a sign-in instead: at once, when its input is closed.
+fn read_account(heard: &Heard, _: bool) -> Result<Outcome, String> {
+    let limits: Vec<Limit> = heard.lines.iter().filter_map(|line| limit(line)).collect();
+    let asked = |line: &String| line.to_lowercase().contains("authentication required");
+    match limits.is_empty() {
+        false => Ok(Outcome::Limits(limits)),
+        true if heard.lines.iter().any(asked) => Ok(Outcome::SignedOut),
+        true => Err(heard.reason()),
+    }
+}
+
+/// One limit of the plan, from its line: the models it covers, its window,
+/// the share of it that remains, and when it starts again.
+fn limit(line: &str) -> Option<Limit> {
+    let [covers, window, remaining, resets] = line.split('\t').collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let remaining: f64 = remaining.strip_suffix('%')?.parse().ok()?;
+    Some(Limit {
+        covers: Some(covers.to_owned()),
+        window_minutes: match window {
+            _ if window.starts_with("Weekly") => Some(7 * 24 * 60),
+            _ if window.starts_with("Five Hour") => Some(5 * 60),
+            _ => None,
+        },
+        used: (100.0 - remaining) / 100.0,
+        // A window that has not started has no end yet: it says 1970.
+        resets_at: account::seconds(resets).filter(|seconds| *seconds > 0),
+    })
 }
