@@ -16,7 +16,7 @@ use crate::{Covers, Permissions, Rule, Ruling};
 /// The program of a CLI. A name alone is looked for where the system looks
 /// for programs, and anything else is a path.
 pub(crate) fn program<'de, D: Deserializer<'de>>(data: D) -> Result<Option<PathBuf>, D::Error> {
-    let (program, written) = cli_support::written(data)?;
+    let (program, written) = clic::written(data)?;
     Ok(Some(match written {
         Some(folder) if program.contains('/') => folder.join(program),
         _ => program.into(),
@@ -25,7 +25,7 @@ pub(crate) fn program<'de, D: Deserializer<'de>>(data: D) -> Result<Option<PathB
 
 /// A folder: the one a program starts in, or its home folder.
 pub(crate) fn folder<'de, D: Deserializer<'de>>(data: D) -> Result<Option<PathBuf>, D::Error> {
-    cli_support::path(data).map(Some)
+    clic::path(data).map(Some)
 }
 
 /// The permissions are `"everything"`, or a table: `rules`, each under a

@@ -15,9 +15,9 @@ use agent::{Link, Operation, Request, Run, Speaker};
 
 fn main() -> ExitCode {
     let verbs = ["run", "terminal", "sign-in", "account", "sign-out"];
-    let chain = cli_support::chain("agent", &verbs, env::args_os().skip(1));
+    let chain = clic::chain("agent", &verbs, env::args_os().skip(1));
     let status = chain.map_err(Into::into).and_then(|(verb, chain)| {
-        let run: Run = cli_support::described(&chain)?;
+        let run: Run = clic::described(&chain)?;
         match verb {
             "terminal" => {
                 let shown = run.terminal();
@@ -32,7 +32,7 @@ fn main() -> ExitCode {
     });
     ExitCode::from(status.unwrap_or_else(|error| {
         eprintln!("agent: {error}");
-        cli_support::FAILED
+        clic::FAILED
     }))
 }
 
@@ -103,9 +103,9 @@ fn failed(run: &Run, error: io::Error) -> String {
 
 /// The status to end with, which says how the program ended.
 fn status(ended: ExitStatus) -> u8 {
-    let exited = ended.code().map(cli_support::exited);
-    let signaled = || ended.signal().map(cli_support::signaled);
-    exited.or_else(signaled).unwrap_or(cli_support::FAILED)
+    let exited = ended.code().map(clic::exited);
+    let signaled = || ended.signal().map(clic::signaled);
+    exited.or_else(signaled).unwrap_or(clic::FAILED)
 }
 
 /// Reads the requests of a chat on the input of the command, one on each
