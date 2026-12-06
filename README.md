@@ -83,7 +83,7 @@ How each CLI is set to ask before everything:
 
 ## The command
 
-`agent run` does a run from the description that follows it as a chain, which the `cli-support` crate reads: TOML files and operations on single keys, applied in order. `agent terminal` opens the CLI's own screen for the same description. `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder of that run, with its program.
+`agent run` does a run from the description that follows it as a chain, which the `clic` crate reads: TOML files and operations on single keys, applied in order. `agent terminal` opens the CLI's own screen for the same description. `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder of that run, with its program.
 
 ```text
 agent run agent.toml
