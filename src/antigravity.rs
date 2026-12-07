@@ -927,8 +927,10 @@ pub(crate) fn errand(operation: Operation) -> Way {
     };
     match operation {
         Operation::SignIn => way(&["acp", "--login"], Vec::new(), account::signed_in),
-        // A report in text, the one form that it has.
-        Operation::Read => way(&["--print", "/usage"], Vec::new(), read_account),
+        // Dedicated quota command: returns JSON when limits exist, fails at
+        // once when signed out (unlike `--print /usage`, which waits 60s for
+        // OAuth).
+        Operation::Read => way(&["usage", "--json"], Vec::new(), read_account),
         Operation::SignOut => {
             let logout = request(LOGOUT, "logout", json!({}));
             way(&["acp"], vec![initialize(), logout], signed_out)
@@ -941,20 +943,33 @@ fn signed_out(heard: &Heard, _: bool) -> Result<Outcome, String> {
     heard.answer(LOGOUT).map(|_| Outcome::SignedOut)
 }
 
-/// The account, from the report of the usage of its plan: one line for
-/// each limit. For a home that is signed out, the program says that it
-/// needs a sign-in instead: at once, when its input is closed.
+/// The account, from `agy usage --json` (or legacy tab-separated lines).
+/// Distinguishes signed-out errors ("please sign in" / "authentication
+/// required"), signed-in accounts without a published quota summary
+/// ("no quota summary is available"), and actual quota limits.
 fn read_account(heard: &Heard, _: bool) -> Result<Outcome, String> {
     if let Some(limits) = json_limits(&heard.lines) {
         return Ok(Outcome::Limits(limits));
     }
     let limits: Vec<Limit> = heard.lines.iter().filter_map(|line| limit(line)).collect();
-    let asked = |line: &String| line.to_lowercase().contains("authentication required");
-    match limits.is_empty() {
-        false => Ok(Outcome::Limits(limits)),
-        true if heard.lines.iter().any(asked) => Ok(Outcome::SignedOut),
-        true => Err(heard.reason()),
+    if !limits.is_empty() {
+        return Ok(Outcome::Limits(limits));
     }
+    let signed_out = |line: &String| {
+        let lower = line.to_lowercase();
+        lower.contains("authentication required") || lower.contains("please sign in")
+    };
+    if heard.lines.iter().any(signed_out) {
+        return Ok(Outcome::SignedOut);
+    }
+    let no_quota = |line: &String| {
+        line.to_lowercase()
+            .contains("no quota summary is available")
+    };
+    if heard.lines.iter().any(no_quota) {
+        return Ok(Outcome::Limits(Vec::new()));
+    }
+    Err(heard.reason())
 }
 
 /// Parses structured JSON quota output (such as `agy usage --json`), if

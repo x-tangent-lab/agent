@@ -57,7 +57,7 @@ An errand goes through these programs:
 |---|---|---|---|
 | Claude Code | `claude auth login` | `claude --print /usage`, which reports the usage of the plan | `claude auth logout` |
 | Codex | `codex login --device-auth` | `codex app-server`, asked for the account and its limits | `codex logout` |
-| Antigravity | `agy acp --login` | `agy --print /usage`, which reports a line for each limit | `agy acp`, with the `logout` of the protocol |
+| Antigravity | `agy acp --login` | `agy usage --json`, reporting plan quotas or sign-in status | `agy acp`, with the `logout` of the protocol |
 
 Claude Code and Codex also cancel the login on their servers when they sign out, and Codex does when it signs in in place of another account.
 

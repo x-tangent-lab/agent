@@ -171,11 +171,7 @@ fn record(cli: Cli, line: &str, answer: &mut Option<Value>, lines: &mut Vec<Stri
             _ => {}
         }
     }
-    // Discard spinner frames separated by carriage returns (preserving CRLF
-    // line endings), then strip ANSI terminal escapes.
-    let trimmed = line.trim_end_matches('\r');
-    let visible = trimmed.rsplit('\r').next().unwrap_or(trimmed);
-    lines.push(plain(visible));
+    lines.push(plain(line));
     false
 }
 
