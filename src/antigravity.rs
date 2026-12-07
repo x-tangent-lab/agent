@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
-    Action, Chat, Context, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Plan,
-    Question, QuestionOption, Setup, Step, Usage, step_status,
+    Action, Chat, Content, Context, Conversation, Diff, End, Event, Limit, McpServer, Message,
+    Needs, Operation, Outcome, Plan, Question, QuestionOption, Setup, Step, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -47,7 +47,9 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
     let chat = Box::new(Sessions {
         open: open(conversation),
         settings,
-        resumed: conversation.resume.clone(),
+        resumed: (!conversation.fork)
+            .then(|| conversation.resume.clone())
+            .flatten(),
         session: None,
         unsettled: 0,
         broken: false,
@@ -70,13 +72,14 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
 }
 
 /// The arguments that open its screen for a conversation. It has no place
-/// there for instructions or for an effort.
+/// there for instructions.
 pub(crate) fn screen(conversation: &Conversation) -> Result<Vec<String>, String> {
-    if conversation.instructions.is_some() || conversation.effort.is_some() {
-        return Err("Antigravity's screen takes no instructions and no effort".into());
+    if conversation.instructions.is_some() {
+        return Err("Antigravity's screen takes no instructions".into());
     }
     let options = [
         ("--model", &conversation.model),
+        ("--effort", &conversation.effort),
         ("--conversation", &conversation.resume),
     ];
     let given = options
@@ -186,19 +189,65 @@ fn initialize() -> Value {
     request(INITIALIZE, "initialize", params)
 }
 
-/// The request that opens the session of a conversation, new or resumed. It
-/// names no folder: the session is in the one where the program runs.
+/// The request that opens the session of a conversation, new, resumed, or
+/// forked. It names no folder: the session is in the one where the program runs.
 fn open(conversation: &Conversation) -> Value {
-    let mut params = json!({"mcpServers": []});
-    if let Some(instructions) = &conversation.instructions {
-        params["_meta"] = json!({"antigravity": {"systemPrompt": {"append": instructions}}});
+    let mcp_servers: Vec<Value> = conversation
+        .mcp_servers
+        .iter()
+        .map(|(name, server)| match server {
+            McpServer::Stdio { command, args, env } => {
+                let env: Vec<Value> = env
+                    .iter()
+                    .map(|(k, v)| json!({"name": k, "value": v}))
+                    .collect();
+                json!({
+                    "name": name,
+                    "command": command,
+                    "args": args,
+                    "env": env,
+                })
+            }
+            McpServer::Http { url, headers } => {
+                let headers: Vec<Value> = headers
+                    .iter()
+                    .map(|(k, v)| json!({"name": k, "value": v}))
+                    .collect();
+                json!({
+                    "type": "http",
+                    "name": name,
+                    "url": url,
+                    "headers": headers,
+                })
+            }
+        })
+        .collect();
+    let mut params = json!({"mcpServers": mcp_servers});
+    let append = match (&conversation.instructions, &conversation.output_schema) {
+        (Some(instructions), Some(schema)) => Some(format!(
+            "{instructions}\n\nReturn your final response as valid JSON conforming strictly to \
+             this JSON Schema, with no surrounding markdown or commentary:\n{schema}"
+        )),
+        (Some(instructions), None) => Some(instructions.clone()),
+        (None, Some(schema)) => Some(format!(
+            "Return your final response as valid JSON conforming strictly to this JSON Schema, \
+             with no surrounding markdown or commentary:\n{schema}"
+        )),
+        (None, None) => None,
+    };
+    if let Some(append) = append {
+        params["_meta"] = json!({"antigravity": {"systemPrompt": {"append": append}}});
     }
-    let method = match &conversation.resume {
-        Some(id) => {
+    let method = match (&conversation.resume, conversation.fork) {
+        (Some(id), true) => {
+            params["sessionId"] = json!(id);
+            "session/fork"
+        }
+        (Some(id), false) => {
             params["sessionId"] = json!(id);
             "session/resume"
         }
-        None => "session/new",
+        (None, _) => "session/new",
     };
     request(OPEN, method, params)
 }
@@ -211,8 +260,10 @@ fn request(id: u64, method: &str, params: Value) -> Value {
 enum Sent {
     Initialize,
     Open,
-    /// One setting of the session.
+    /// One initial setting of the session.
     Setting,
+    /// A mid-chat config change (`model` or `thought_level`).
+    Change,
     /// A message of the caller, whose answer comes when its turn ends.
     Prompt,
 }
@@ -235,7 +286,7 @@ struct Sessions {
     /// ever run.
     broken: bool,
     /// The messages that wait for the session to take them.
-    waiting: Vec<String>,
+    waiting: Vec<Message>,
     /// How many messages were sent whose turn has not ended.
     running: u32,
     /// Whether an interrupt waits for the messages that wait.
@@ -268,11 +319,39 @@ impl Sessions {
     }
 
     /// The request for a turn with this message.
-    fn prompt(&mut self, session: &str, text: &str) -> Value {
+    fn prompt(&mut self, session: &str, message: &Message) -> Value {
         self.running += 1;
-        let prompt = json!([{"type": "text", "text": text}]);
+        let prompt: Vec<Value> = message
+            .content
+            .iter()
+            .map(|block| match block {
+                Content::Text(text) => json!({"type": "text", "text": text}),
+                Content::Image { data, media_type } => {
+                    json!({"type": "image", "data": data, "mimeType": media_type})
+                }
+            })
+            .collect();
         let params = json!({"sessionId": session, "prompt": prompt});
         self.ask(Sent::Prompt, "session/prompt", params)
+    }
+
+    /// Requests a config option change on the live session, or updates the
+    /// initial settings list if the session has not opened yet.
+    fn set_option(&mut self, option: &'static str, value: &str) -> Vec<Value> {
+        if self.broken {
+            return Vec::new();
+        }
+        if let Some(session) = self.session.clone() {
+            self.unsettled += 1;
+            let params = json!({"sessionId": session, "configId": option, "value": value});
+            return vec![self.ask(Sent::Change, "session/set_config_option", params)];
+        }
+        if let Some((_, existing)) = self.settings.iter_mut().find(|(k, _)| *k == option) {
+            *existing = value.to_owned();
+        } else {
+            self.settings.push((option, value.to_owned()));
+        }
+        Vec::new()
     }
 
     /// Sends what waited, if the session now takes messages.
@@ -280,8 +359,8 @@ impl Sessions {
         let Some(session) = self.session.clone().filter(|_| self.unsettled == 0) else {
             return;
         };
-        for text in take(&mut self.waiting) {
-            replies.push(self.prompt(&session, &text));
+        for message in take(&mut self.waiting) {
+            replies.push(self.prompt(&session, &message));
         }
         if take(&mut self.interrupt_waits) {
             replies.extend(self.interrupt());
@@ -324,8 +403,8 @@ impl Sessions {
                 self.session = Some(session);
                 self.release(replies);
             }
-            (Some(Sent::Setting), None) => {
-                self.unsettled -= 1;
+            (Some(Sent::Setting | Sent::Change), None) => {
+                self.unsettled = self.unsettled.saturating_sub(1);
                 self.release(replies);
             }
             (Some(Sent::Prompt), None) => {
@@ -342,6 +421,11 @@ impl Sessions {
             (Some(sent), Some(error)) => {
                 match sent {
                     Sent::Prompt => self.ended(events),
+                    Sent::Change => {
+                        self.unsettled = self.unsettled.saturating_sub(1);
+                        self.waiting.clear();
+                        self.interrupt_waits = false;
+                    }
                     // A session that did not open, or is not as the caller
                     // asked, takes no message: the count of what it has
                     // not taken stays above zero.
@@ -494,11 +578,11 @@ impl Chat for Sessions {
         vec![initialize(), self.open.clone()]
     }
 
-    fn message(&mut self, text: &str) -> Vec<Value> {
+    fn send(&mut self, message: &Message) -> Vec<Value> {
         if self.broken {
             return Vec::new();
         }
-        self.waiting.push(text.to_owned());
+        self.waiting.push(message.clone());
         let mut messages = Vec::new();
         self.release(&mut messages);
         messages
@@ -554,6 +638,14 @@ impl Chat for Sessions {
                 Vec::new()
             }
         }
+    }
+
+    fn set_model(&mut self, model: &str) -> Vec<Value> {
+        self.set_option("model", model)
+    }
+
+    fn set_effort(&mut self, effort: &str) -> Vec<Value> {
+        self.set_option("thought_level", effort)
     }
 
     fn read(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>) {

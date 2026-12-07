@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use agent::{
-    Action, Cli, Context, Conversation, Covers, Decision, Diff, End, Event, Mode, Permissions,
-    Plan, Question, QuestionOption, Rule, Ruling, Session, Step, StepStatus, Stream, Usage,
+    Action, Cli, Content, Context, Conversation, Covers, Decision, Diff, End, Event, McpServer,
+    Message, Mode, Permissions, Plan, Question, QuestionOption, Rule, Ruling, Session, Step,
+    StepStatus, Stream, Usage,
 };
 use serde_json::{Value, json};
 
@@ -1607,4 +1608,251 @@ fn questions_normalize_reply_decline_and_auto_decline_in_one_shot() {
         messages(&agy.reply("21", None)),
         [json!({"jsonrpc": "2.0", "id": 21, "result": {"action": "decline"}})]
     );
+}
+
+/// MCP servers, conversation forking, structured output schemas, and
+/// Antigravity's screen `--effort` option map onto each CLI's native mechanism.
+#[test]
+fn mcp_servers_fork_output_schema_and_antigravity_screen_effort() {
+    let mut mcp_servers = BTreeMap::new();
+    mcp_servers.insert(
+        "local".into(),
+        McpServer::Stdio {
+            command: "npx".into(),
+            args: vec!["-y".into(), "srv".into()],
+            env: BTreeMap::from([("K".into(), "V".into())]),
+        },
+    );
+    mcp_servers.insert(
+        "remote".into(),
+        McpServer::Http {
+            url: "https://example.com/mcp".into(),
+            headers: BTreeMap::from([("X-Auth".into(), "tok".into())]),
+        },
+    );
+    let schema = json!({"type": "object", "properties": {"ok": {"type": "boolean"}}});
+    let conv = Conversation {
+        resume: Some("orig".into()),
+        fork: true,
+        instructions: Some("Be brief.".into()),
+        model: Some("m".into()),
+        effort: Some("high".into()),
+        mcp_servers,
+        output_schema: Some(schema.clone()),
+        ..Conversation::default()
+    };
+
+    // Claude Code: --fork-session, --mcp-config + --strict-mcp-config, --json-schema.
+    let mut claude = Session::new(Cli::ClaudeCode, Mode::OneShot, &conv, Path::new(FOLDER));
+    let args = claude.arguments();
+    assert!(args.iter().any(|a| a == "--fork-session"));
+    assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+    assert!(args.iter().any(|a| a == &format!("--json-schema={schema}")));
+    let mcp_flag = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--mcp-config="))
+        .expect("--mcp-config");
+    let mcp_json: Value = serde_json::from_str(mcp_flag).unwrap();
+    assert_eq!(
+        mcp_json,
+        json!({
+            "mcpServers": {
+                "local": {"command": "npx", "args": ["-y", "srv"], "env": {"K": "V"}},
+                "remote": {"type": "http", "url": "https://example.com/mcp", "headers": {"X-Auth": "tok"}}
+            }
+        })
+    );
+    // StructuredOutput tool is auto-allowed and result.structured_output becomes Event::Text.
+    let ask_structured = json!({
+        "type": "control_request",
+        "request_id": "so1",
+        "request": {"subtype": "can_use_tool", "tool_name": "StructuredOutput", "input": {"ok": true}}
+    });
+    let (events, replies) = read(&mut claude, ask_structured);
+    assert!(events.is_empty());
+    assert_eq!(
+        replies[0]["response"]["response"]["behavior"],
+        json!("allow")
+    );
+    let result = json!({"type": "result", "subtype": "success", "structured_output": {"ok": true}, "usage": {}});
+    let (events, _) = read(&mut claude, result);
+    assert_eq!(events[0], Event::Text(r#"{"ok":true}"#.into()));
+
+    // Codex: thread/fork, config.mcp_servers, outputSchema on turn/start, and screen `fork`.
+    let mut codex = Session::new(Cli::Codex, Mode::Chat, &conv, Path::new(FOLDER));
+    let open_msg = &messages(&codex.opening())[2];
+    assert_eq!(open_msg["method"], "thread/fork");
+    assert_eq!(open_msg["params"]["threadId"], "orig");
+    assert_eq!(
+        open_msg["params"]["config"]["mcp_servers"],
+        json!({
+            "local": {"command": "npx", "args": ["-y", "srv"], "env": {"K": "V"}},
+            "remote": {"url": "https://example.com/mcp", "http_headers": {"X-Auth": "tok"}}
+        })
+    );
+    let _ = codex.message("go");
+    let (_, replies) = read(
+        &mut codex,
+        json!({"id": 1, "result": {"thread": {"id": "forked"}}}),
+    );
+    assert_eq!(replies[0]["method"], "turn/start");
+    assert_eq!(replies[0]["params"]["outputSchema"], schema);
+    let codex_screen = Cli::Codex.screen(&conv).unwrap();
+    assert_eq!(codex_screen[0], "fork");
+    assert_eq!(codex_screen.last().map(String::as_str), Some("orig"));
+
+    // Antigravity: session/fork, ACP mcpServers array, schema in systemPrompt.append,
+    // and screen supports --effort while still rejecting instructions.
+    let mut agy = Session::new(Cli::Antigravity, Mode::Chat, &conv, Path::new(FOLDER));
+    let open_msg = &messages(&agy.opening())[1];
+    assert_eq!(open_msg["method"], "session/fork");
+    assert_eq!(open_msg["params"]["sessionId"], "orig");
+    assert_eq!(
+        open_msg["params"]["mcpServers"],
+        json!([
+            {"name": "local", "command": "npx", "args": ["-y", "srv"], "env": [{"name": "K", "value": "V"}]},
+            {"type": "http", "name": "remote", "url": "https://example.com/mcp", "headers": [{"name": "X-Auth", "value": "tok"}]}
+        ])
+    );
+    let append = open_msg["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+        .as_str()
+        .unwrap();
+    assert!(append.contains("Be brief."));
+    assert!(append.contains(&schema.to_string()));
+    // A fork answer missing sessionId must fail rather than reusing `orig`.
+    let (events, _) = read(&mut agy, json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+    assert_eq!(
+        events,
+        [Event::Ended(End::Failed(
+            "The program opened no session.".into()
+        ))]
+    );
+
+    let agy_screen_ok = Conversation {
+        model: Some("gemini-3.8-flash".into()),
+        effort: Some("high".into()),
+        resume: Some("s1".into()),
+        ..Conversation::default()
+    };
+    assert_eq!(
+        Cli::Antigravity.screen(&agy_screen_ok).unwrap(),
+        [
+            "--model=gemini-3.8-flash",
+            "--effort=high",
+            "--conversation=s1"
+        ]
+    );
+    assert!(Cli::Antigravity.screen(&conv).is_err());
+}
+
+/// Multimodal messages with text and inline images encode into each CLI's
+/// native content blocks.
+#[test]
+fn multimodal_messages_encode_text_and_images_across_clis() {
+    let msg = Message {
+        content: vec![
+            Content::Text("Describe this.".into()),
+            Content::image_bytes(b"PNG", "image/png"),
+        ],
+    };
+
+    let mut claude = chat(Cli::ClaudeCode);
+    let sent = messages(&claude.send(&msg));
+    assert_eq!(
+        sent[0]["message"]["content"],
+        json!([
+            {"type": "text", "text": "Describe this."},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "UE5H"}}
+        ])
+    );
+
+    let mut codex = chat(Cli::Codex);
+    codex.opening();
+    assert!(codex.send(&msg).is_empty());
+    let (_, replies) = read(
+        &mut codex,
+        json!({"id": 1, "result": {"thread": {"id": "t"}}}),
+    );
+    assert_eq!(
+        replies[0]["params"]["input"],
+        json!([
+            {"type": "text", "text": "Describe this.", "text_elements": []},
+            {"type": "image", "url": "data:image/png;base64,UE5H"}
+        ])
+    );
+
+    let mut agy = chat(Cli::Antigravity);
+    open_antigravity(&mut agy);
+    let sent = messages(&agy.send(&msg));
+    assert_eq!(
+        sent[0]["params"]["prompt"],
+        json!([
+            {"type": "text", "text": "Describe this."},
+            {"type": "image", "data": "UE5H", "mimeType": "image/png"}
+        ])
+    );
+}
+
+/// Switching model and effort mid-chat emits each CLI's native control
+/// request or next-turn override, and is a no-op in one-shot mode.
+#[test]
+fn mid_chat_model_and_effort_switching_works_across_clis() {
+    // Claude Code: control_request `set_model` and `apply_flag_settings`.
+    let mut claude = chat(Cli::ClaudeCode);
+    let m = messages(&claude.set_model("opus"));
+    assert_eq!(m[0]["type"], "control_request");
+    assert_eq!(
+        m[0]["request"],
+        json!({"subtype": "set_model", "model": "opus"})
+    );
+    let e = messages(&claude.set_effort("high"));
+    assert_eq!(
+        e[0]["request"],
+        json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "high"}})
+    );
+    let mut one_shot = Session::new(
+        Cli::ClaudeCode,
+        Mode::OneShot,
+        &Conversation::default(),
+        Path::new(FOLDER),
+    );
+    assert!(one_shot.set_model("opus").is_empty());
+    assert!(one_shot.set_effort("high").is_empty());
+
+    // Codex: applies overrides to subsequent `turn/start` requests.
+    let mut codex = chat(Cli::Codex);
+    codex.opening();
+    read(
+        &mut codex,
+        json!({"id": 1, "result": {"thread": {"id": "t"}}}),
+    );
+    assert!(codex.set_model("gpt-6.2-sol").is_empty());
+    assert!(codex.set_effort("xhigh").is_empty());
+    let turn = messages(&codex.message("go"));
+    assert_eq!(turn[0]["method"], "turn/start");
+    assert_eq!(turn[0]["params"]["model"], "gpt-6.2-sol");
+    assert_eq!(turn[0]["params"]["effort"], "xhigh");
+
+    // Antigravity: sends `session/set_config_option` and holds prompts until settled.
+    let mut agy = chat(Cli::Antigravity);
+    open_antigravity(&mut agy);
+    let change_m = messages(&agy.set_model("gemini-4-neon-high"));
+    let change_e = messages(&agy.set_effort("high"));
+    assert_eq!(change_m[0]["method"], "session/set_config_option");
+    assert_eq!(change_m[0]["params"]["configId"], "model");
+    assert_eq!(change_m[0]["params"]["value"], "gemini-4-neon-high");
+    assert_eq!(change_e[0]["params"]["configId"], "thought_level");
+    assert_eq!(change_e[0]["params"]["value"], "high");
+    // Queued message waits until both changes settle.
+    assert!(agy.message("after switch").is_empty());
+    let (_, r1) = read(
+        &mut agy,
+        json!({"jsonrpc": "2.0", "id": change_m[0]["id"], "result": {}}),
+    );
+    assert!(r1.is_empty());
+    let (_, r2) = read(
+        &mut agy,
+        json!({"jsonrpc": "2.0", "id": change_e[0]["id"], "result": {}}),
+    );
+    assert_eq!(r2[0]["method"], "session/prompt");
 }

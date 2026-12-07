@@ -11,8 +11,8 @@ use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::rules::plain;
 use crate::{
-    Action, Chat, Context, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Plan,
-    Question, QuestionOption, Setup, Step, Usage, step_status,
+    Action, Chat, Content, Context, Conversation, Diff, End, Event, Limit, McpServer, Message,
+    Needs, Operation, Outcome, Plan, Question, QuestionOption, Setup, Step, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -32,6 +32,9 @@ pub(crate) const NEEDS: Needs = Needs {
 pub(crate) fn session(conversation: &Conversation) -> Setup {
     let chat = Threaded {
         open: open(conversation),
+        output_schema: conversation.output_schema.clone(),
+        model_override: None,
+        effort_override: None,
         thread: None,
         turn: None,
         broken: false,
@@ -56,7 +59,7 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
 pub(crate) fn screen(conversation: &Conversation) -> Vec<String> {
     let mut arguments = Vec::new();
     if conversation.resume.is_some() {
-        arguments.push("resume".to_owned());
+        arguments.push(if conversation.fork { "fork" } else { "resume" }.to_owned());
     }
     if let Some(model) = &conversation.model {
         arguments.push(format!("--model={model}"));
@@ -162,6 +165,34 @@ fn open(conversation: &Conversation) -> Value {
     if let Some(effort) = &conversation.effort {
         config.insert("model_reasoning_effort".to_owned(), json!(effort));
     }
+    if !conversation.mcp_servers.is_empty() {
+        let mut servers = serde_json::Map::new();
+        for (name, server) in &conversation.mcp_servers {
+            let entry = match server {
+                McpServer::Stdio { command, args, env } => {
+                    let mut map = serde_json::Map::new();
+                    map.insert("command".to_owned(), json!(command));
+                    if !args.is_empty() {
+                        map.insert("args".to_owned(), json!(args));
+                    }
+                    if !env.is_empty() {
+                        map.insert("env".to_owned(), json!(env));
+                    }
+                    Value::Object(map)
+                }
+                McpServer::Http { url, headers } => {
+                    let mut map = serde_json::Map::new();
+                    map.insert("url".to_owned(), json!(url));
+                    if !headers.is_empty() {
+                        map.insert("http_headers".to_owned(), json!(headers));
+                    }
+                    Value::Object(map)
+                }
+            };
+            servers.insert(name.clone(), entry);
+        }
+        config.insert("mcp_servers".to_owned(), Value::Object(servers));
+    }
     if !config.is_empty() {
         params["config"] = Value::Object(config);
     }
@@ -171,15 +202,20 @@ fn open(conversation: &Conversation) -> Value {
     if let Some(model) = &conversation.model {
         params["model"] = json!(model);
     }
-    let method = match &conversation.resume {
-        Some(id) => {
+    let method = match (&conversation.resume, conversation.fork) {
+        (Some(id), true) => {
+            params["threadId"] = json!(id);
+            params["excludeTurns"] = json!(true);
+            "thread/fork"
+        }
+        (Some(id), false) => {
             // The turns of before are the caller's to keep, not Codex's to
             // send again.
             params["threadId"] = json!(id);
             params["excludeTurns"] = json!(true);
             "thread/resume"
         }
-        None => "thread/start",
+        (None, _) => "thread/start",
     };
     json!({"id": OPEN, "method": method, "params": params})
 }
@@ -195,6 +231,12 @@ enum Sent {
 struct Threaded {
     /// The request that opens the thread.
     open: Value,
+    /// Optional JSON Schema constraining each turn's final response.
+    output_schema: Option<Value>,
+    /// Model override applied on subsequent `turn/start` requests.
+    model_override: Option<String>,
+    /// Effort override applied on subsequent `turn/start` requests.
+    effort_override: Option<String>,
     /// The thread, once it is open.
     thread: Option<String>,
     /// The turn that runs.
@@ -202,7 +244,7 @@ struct Threaded {
     /// Whether opening the thread failed: no message can ever run.
     broken: bool,
     /// The messages that wait for the thread to open.
-    waiting: Vec<String>,
+    waiting: Vec<Message>,
     /// How many messages were taken whose turn has not started.
     coming: u32,
     /// Whether an interrupt waits for a turn to start.
@@ -221,10 +263,29 @@ struct Threaded {
 
 impl Threaded {
     /// The request for a turn with this message.
-    fn turn_start(&mut self, thread: &str, text: &str) -> Value {
+    fn turn_start(&mut self, thread: &str, message: &Message) -> Value {
         let id = self.request(Some(Sent::Turn));
-        let input = json!([{"type": "text", "text": text, "text_elements": []}]);
-        json!({"id": id, "method": "turn/start", "params": {"threadId": thread, "input": input}})
+        let input: Vec<Value> = message
+            .content
+            .iter()
+            .map(|block| match block {
+                Content::Text(text) => json!({"type": "text", "text": text, "text_elements": []}),
+                Content::Image { data, media_type } => {
+                    json!({"type": "image", "url": format!("data:{media_type};base64,{data}")})
+                }
+            })
+            .collect();
+        let mut params = json!({"threadId": thread, "input": input});
+        if let Some(model) = &self.model_override {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = &self.effort_override {
+            params["effort"] = json!(effort);
+        }
+        if let Some(schema) = &self.output_schema {
+            params["outputSchema"] = schema.clone();
+        }
+        json!({"id": id, "method": "turn/start", "params": params})
     }
 
     /// The id of a new request.
@@ -246,8 +307,8 @@ impl Threaded {
             (Some(Sent::Open), Some(thread)) if !failed => {
                 self.thread = Some(thread.to_owned());
                 events.push(Event::Conversation(thread.to_owned()));
-                for text in take(&mut self.waiting) {
-                    replies.push(self.turn_start(thread, &text));
+                for message in take(&mut self.waiting) {
+                    replies.push(self.turn_start(thread, &message));
                 }
             }
             // The request was taken, and there is nothing more to it.
@@ -442,15 +503,15 @@ impl Chat for Threaded {
         opening
     }
 
-    fn message(&mut self, text: &str) -> Vec<Value> {
+    fn send(&mut self, message: &Message) -> Vec<Value> {
         if self.broken {
             return Vec::new();
         }
         self.coming += 1;
         match self.thread.clone() {
-            Some(thread) => vec![self.turn_start(&thread, text)],
+            Some(thread) => vec![self.turn_start(&thread, message)],
             None => {
-                self.waiting.push(text.to_owned());
+                self.waiting.push(message.clone());
                 Vec::new()
             }
         }
@@ -519,6 +580,16 @@ impl Chat for Threaded {
                 Vec::new()
             }
         }
+    }
+
+    fn set_model(&mut self, model: &str) -> Vec<Value> {
+        self.model_override = Some(model.to_owned());
+        Vec::new()
+    }
+
+    fn set_effort(&mut self, effort: &str) -> Vec<Value> {
+        self.effort_override = Some(effort.to_owned());
+        Vec::new()
     }
 
     fn read(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>) {

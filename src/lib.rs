@@ -9,6 +9,7 @@ mod antigravity;
 mod claude;
 mod codex;
 mod json;
+mod models;
 #[cfg(feature = "run")]
 mod os;
 mod rules;
@@ -23,6 +24,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 pub use crate::account::{Errand, Link, Operation, Outcome};
+pub use crate::models::{ModelInfo, Models};
 pub use crate::rules::{Action, Covers, Permissions, Rule, Ruling};
 #[cfg(feature = "run")]
 pub use crate::run::{Doing, Request, Run, Running, Speaker};
@@ -172,15 +174,50 @@ pub enum Stream {
     Both,
 }
 
+/// An MCP server attached to a conversation.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "transport", rename_all = "kebab-case"))]
+pub enum McpServer {
+    /// A local MCP server launched over standard input and output.
+    Stdio {
+        command: String,
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Vec::is_empty")
+        )]
+        args: Vec<String>,
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "BTreeMap::is_empty")
+        )]
+        env: BTreeMap<String, String>,
+    },
+    /// A remote MCP server reached over streamable HTTP.
+    Http {
+        url: String,
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "BTreeMap::is_empty")
+        )]
+        headers: BTreeMap<String, String>,
+    },
+}
+
 /// What a conversation is opened with. It takes place in the folder where
 /// the caller starts the program.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct Conversation {
     /// The id of an earlier conversation to go on with, as an
     /// [`Event::Conversation`] gave it. `None` starts a new one.
     pub resume: Option<String>,
+    /// When `true` alongside [`Conversation::resume`], fork the resumed
+    /// conversation into a new conversation id instead of appending to the
+    /// original.
+    pub fork: bool,
     /// Instructions for the agent, added to the ones its CLI gives it.
     pub instructions: Option<String>,
     /// The model, under the name the CLI knows it by. `None` leaves the
@@ -192,12 +229,82 @@ pub struct Conversation {
     /// How text and reasoning are delivered: complete blocks, incremental
     /// deltas, or both.
     pub stream: Stream,
+    /// Named MCP servers attached to the conversation.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "BTreeMap::is_empty"))]
+    pub mcp_servers: BTreeMap<String, McpServer>,
+    /// Optional JSON Schema constraining the agent's final response.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub output_schema: Option<Value>,
     pub permissions: Permissions,
     /// The tokens that the conversation used before, for one that is
     /// resumed: what the last [`Event::Usage`] of its earlier runs said.
     /// The count goes on from there. A CLI that counts the whole
     /// conversation itself is taken at its word instead.
     pub used: Usage,
+}
+
+/// A user message sent to the agent, made of one or more content blocks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Message {
+    pub content: Vec<Content>,
+}
+
+impl Message {
+    /// A message holding a single text block.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            content: vec![Content::Text(text.into())],
+        }
+    }
+}
+
+/// One content block in a user [`Message`].
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum Content {
+    /// Plain text.
+    Text(String),
+    /// An inline image as base64-encoded bytes and MIME media type (for
+    /// example `"image/png"`).
+    Image { data: String, media_type: String },
+}
+
+impl Content {
+    /// Encodes raw image bytes as base64 into a [`Content::Image`] block.
+    pub fn image_bytes(bytes: &[u8], media_type: impl Into<String>) -> Self {
+        Self::Image {
+            data: encode_base64(bytes),
+            media_type: media_type.into(),
+        }
+    }
+}
+
+/// Standard RFC 4648 base64 encoding with `=` padding.
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 /// The caller's answer to a request for a permission.
@@ -516,8 +623,8 @@ pub(crate) struct Setup {
 pub(crate) trait Chat {
     /// The messages a program needs before the first message of the caller.
     fn opening(&mut self) -> Vec<Value>;
-    /// The messages that send a message of the caller.
-    fn message(&mut self, text: &str) -> Vec<Value>;
+    /// The messages that send a user message of the caller.
+    fn send(&mut self, message: &Message) -> Vec<Value>;
     /// The messages that answer a request for a permission: they allow it,
     /// or deny it.
     fn answer(&mut self, request: &str, allow: bool) -> Vec<Value>;
@@ -530,6 +637,10 @@ pub(crate) trait Chat {
     ) -> Vec<Value>;
     /// The messages that stop the turn.
     fn interrupt(&mut self) -> Vec<Value>;
+    /// The messages that switch the model mid-conversation, if any.
+    fn set_model(&mut self, model: &str) -> Vec<Value>;
+    /// The messages that switch the reasoning effort mid-conversation, if any.
+    fn set_effort(&mut self, effort: &str) -> Vec<Value>;
     /// Whether a message waits to be sent, or a turn is not over.
     fn busy(&self) -> bool;
     /// Whether the program counts the tokens of each turn, which the
@@ -588,10 +699,16 @@ impl Session {
         lines(&self.chat.opening())
     }
 
-    /// What to write to send a message to the agent. A one-shot run takes
-    /// one message, its prompt.
+    /// What to write to send a plain-text message to the agent. A one-shot
+    /// run takes one message, its prompt.
     pub fn message(&mut self, text: &str) -> Vec<u8> {
-        lines(&self.chat.message(text))
+        self.send(&Message::text(text))
+    }
+
+    /// What to write to send a structured message (text and/or images) to the
+    /// agent.
+    pub fn send(&mut self, message: &Message) -> Vec<u8> {
+        lines(&self.chat.send(message))
     }
 
     /// Whether the caller of a one-shot run has nothing more to write, and
@@ -648,6 +765,26 @@ impl Session {
     pub fn interrupt(&mut self) -> Vec<u8> {
         match self.mode {
             Mode::Chat => lines(&self.chat.interrupt()),
+            Mode::OneShot => Vec::new(),
+        }
+    }
+
+    /// What to write to switch the model for subsequent turns of a chat.
+    /// Returns nothing in a one-shot run, or for a CLI that applies the
+    /// change on the next turn's request.
+    pub fn set_model(&mut self, model: &str) -> Vec<u8> {
+        match self.mode {
+            Mode::Chat => lines(&self.chat.set_model(model)),
+            Mode::OneShot => Vec::new(),
+        }
+    }
+
+    /// What to write to switch the reasoning effort level for subsequent turns
+    /// of a chat. Returns nothing in a one-shot run, or for a CLI that applies
+    /// the change on the next turn's request.
+    pub fn set_effort(&mut self, effort: &str) -> Vec<u8> {
+        match self.mode {
+            Mode::Chat => lines(&self.chat.set_effort(effort)),
             Mode::OneShot => Vec::new(),
         }
     }
@@ -745,4 +882,25 @@ fn lines(messages: &[Value]) -> Vec<u8> {
         bytes.push(b'\n');
     }
     bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_base64;
+
+    #[test]
+    fn base64_matches_rfc_4648_vectors() {
+        let vectors = [
+            (b"".as_slice(), ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"fooba", "Zm9vYmE="),
+            (b"foobar", "Zm9vYmFy"),
+        ];
+        for (raw, expected) in vectors {
+            assert_eq!(encode_base64(raw), expected);
+        }
+    }
 }

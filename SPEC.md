@@ -61,21 +61,24 @@ How stable each interface is:
 
 ### What a conversation is opened with
 
-A conversation takes place in the folder where its program starts. It is opened with seven things, and all can be left out.
+A conversation takes place in the folder where its program starts. It is opened with ten things, and all can be left out.
 
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|
 | `resume`: the id of an earlier conversation to go on with | `--resume=<id>` | `thread/resume` with the id, in place of `thread/start`. Codex is told not to send the turns of before again. | `session/resume` with the id, in place of `session/new` |
+| `fork`: when `true` alongside `resume`, fork into a new conversation id | `--fork-session` | `thread/fork` in place of `thread/resume` | `session/fork` in place of `session/resume` |
 | `instructions`: added to the ones that the CLI gives the agent | `--append-system-prompt=<text>` | `developerInstructions` of the request that opens the thread | `_meta.antigravity.systemPrompt.append` of the request that opens the session |
 | `model`: under the name the CLI knows it by | `--model=<name>` | `model` of the request that opens the thread | The option `model` of the session |
 | `effort`: how hard the model thinks, under the name the CLI knows the level by | `--effort=<level>` | `config.model_reasoning_effort` of the request that opens the thread | The option `thought_level` of the session |
 | `stream`: `blocks` (default), `deltas`, or `both` | Adds `--include-partial-messages` when `deltas` or `both` | Reads delta notifications alongside completed items | Emits chunk deltas while buffering complete blocks |
+| `mcp_servers`: named `stdio` or `http` MCP servers attached to the conversation | `--mcp-config=<json>` and `--strict-mcp-config` | `config.mcp_servers` in the thread request | `mcpServers` array in the session request |
+| `output_schema`: optional JSON Schema constraining the final response | `--json-schema=<json>` (auto-allows internal `StructuredOutput` and emits `structured_output` as `Event::Text` if no text block was emitted) | `outputSchema` on `turn/start` | Appended as a structured-output JSON Schema instruction in `_meta.antigravity.systemPrompt.append` (`agy acp` has no dedicated schema parameter) |
 
-- Without `resume`, the conversation is new.
+- Without `resume`, the conversation is new (`fork` has no effect without `resume`).
 - Without `model` or `effort`, the choice is the CLI's.
 - `permissions` says what the agent may do without asking. "What the agent may do" below says how.
 - `used` holds the tokens that a resumed conversation used before. "The count of tokens" below says how.
-- The request that opens an Antigravity session names no folder: the session is in the folder where the program runs. It names no MCP server.
+- The request that opens an Antigravity session names no folder: the session is in the folder where the program runs.
 
 ### A session
 
@@ -90,7 +93,12 @@ A conversation takes place in the folder where its program starts. It is opened 
   - Claude Code: nothing.
   - Codex: `initialize`, `initialized`, then the request that opens the thread.
   - Antigravity: `initialize`, then the request that opens the session. The `initialize` names version 1 of the protocol, and no capability of the client.
-- It gives the bytes that send a message, which starts a turn. A one-shot run takes one message, its prompt.
+- It gives the bytes that send a message, which starts a turn: plain text (`Session::message`) or structured multimodal content (`Session::send` with `Message` holding `Content::Text` and inline base64 `Content::Image` blocks, with `Content::image_bytes` for raw bytes). A one-shot run takes one message, its prompt.
+- In a chat, it switches the model (`Session::set_model`) or reasoning effort (`Session::set_effort`) mid-conversation:
+  - Claude Code: sends `control_request` `set_model` or `apply_flag_settings` (`effortLevel`).
+  - Codex: stores overrides applied on subsequent `turn/start` requests.
+  - Antigravity: sends `session/set_config_option` (`model` or `thought_level`) and holds subsequent prompts until settled.
+  - In a one-shot run both return nothing.
 - It holds what a program cannot take yet, and gives it once it can.
   - Codex takes a message once its thread is open. Messages that come before are held, and go in their order when Codex says that the thread is open.
   - Antigravity takes a message once its session is open and has taken each of its settings. Messages that come before are held, and go in their order.
@@ -207,7 +215,7 @@ A request names its action in terms that all CLIs share: to read a file (`read`)
 | `search` | `WebSearch` | None: it never asks before a search | `search_web` |
 | `mcp` | A tool named `mcp__<server>__<tool>` | A tool of an MCP server, which Codex asks for as the server would ask its user. The tool is the one of that server whose use has started. | None by its name |
 | `other` | Any other tool, by its name | Input for a program that a command started, as `writeStdin`. Permissions that the agent asks for, as `permissions`. | Any other tool or kind, or a `read`, `search` or change with no location |
-| Allowed by the session itself | `ToolSearch`, `TodoWrite`, `EnterPlanMode`, `ExitPlanMode`, `Skill`, `Agent`, `TaskStop` | None | `list_permissions`, `update_steps`, `invoke_subagent`, `manage_subagents`, `send_message`, or kind `think` |
+| Allowed by the session itself | `ToolSearch`, `TodoWrite`, `EnterPlanMode`, `ExitPlanMode`, `Skill`, `StructuredOutput`, `Agent`, `TaskStop` | None | `list_permissions`, `update_steps`, `invoke_subagent`, `manage_subagents`, `send_message`, or kind `think` |
 
 - The session allows by itself what a CLI does that acts on nothing outside the conversation: loading the description of a tool, keeping a list of what to do, planning, reading the instructions of a skill, seeing what was granted, or starting and stopping a subagent. The actions of a subagent are asked in their turn.
 - Codex gives a command to a shell, as `<shell> -lc '<line>'`. The action is the line that the agent wrote, when the shell is `bash`, `sh` or `zsh`. Any other command is the action as Codex gives it.
@@ -252,7 +260,7 @@ Each CLI is set to ask before everything it does, whatever the permissions. The 
 - The standard error of the program is the caller's own.
 - Once the program has started, the run writes the opening, then the prompt of a one-shot run.
 - A run gives the caller a speaker and the events. The events come in the order the program said them, and none comes once the run is over. The run goes on whether its events are taken or not.
-- Through the speaker the caller of a chat asks for a message, the answer to a request for a permission, a reply to a question, or an interrupt. Each is written to the program in the order it was asked, when the program can take it. Asking does not wait for that.
+- Through the speaker the caller of a chat asks for a plain-text message, a multimodal `send` message, the answer to a request for a permission, a reply to a question, a mid-chat model or effort switch (`set-model`, `set-effort`), or an interrupt. Each is written to the program in the order it was asked, when the program can take it. Asking does not wait for that.
 - A one-shot run takes nothing after its prompt: what is asked of it through the speaker is lost.
 - Neither side waits for the other. A program that writes before it reads, or that never reads, holds nothing up. When the program reads no more, what was still to be written is dropped.
 - A one-shot run closes the program's input once the turn has ended and all is written. The program then ends by itself.
@@ -274,9 +282,16 @@ Each CLI is set to ask before everything it does, whatever the permissions. The 
 
 | | The arguments of its screen |
 |---|---|
-| Claude Code | Those of the conversation: `--resume=<id>`, `--append-system-prompt=<text>`, `--model=<name>`, `--effort=<level>` |
-| Codex | `resume` and the id for a conversation that is resumed, `--model=<name>`, and the settings `--config=model_reasoning_effort=<level>` and `--config=developer_instructions=<text>`, each value between quotes as JSON writes a text |
-| Antigravity | `--model=<name>` and `--conversation=<id>`. Its screen has no place for instructions or for an effort, and a run that has one is refused: "Antigravity's screen takes no instructions and no effort". |
+| Claude Code | Those of the conversation: `--resume=<id>`, `--fork-session` (when `fork` is set), `--append-system-prompt=<text>`, `--model=<name>`, `--effort=<level>`, and `--mcp-config=<json>` + `--strict-mcp-config` when MCP servers are given |
+| Codex | `resume` (or `fork` when `fork` is set) and the id for a conversation that is resumed, `--model=<name>`, and the settings `--config=model_reasoning_effort=<level>` and `--config=developer_instructions=<text>`, each value between quotes as JSON writes a text |
+| Antigravity | `--model=<name>`, `--effort=<level>`, and `--conversation=<id>`. Its screen has no place for instructions, and a run that has them is refused: "Antigravity's screen takes no instructions". |
+
+### Model and effort discovery
+
+- `Models` (sans-I/O) and `Run::models` (`agent models`) query the models and supported reasoning effort levels each CLI offers as `Vec<ModelInfo>` (`id`, optional `name`, optional `description`, `efforts`, optional `default_effort`, `is_default`).
+- Claude Code: `control_request` `initialize` over print stream-json (`response.models`).
+- Codex: `model/list` over `codex app-server` (excluding hidden models).
+- Antigravity: `agy models` (stripping terminal spinner frames and ANSI escapes).
 
 ### What the program of a CLI needs around it
 
@@ -528,6 +543,7 @@ $ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And th
 - `src/rules.rs`: what the agent may do: the permissions of a conversation, the rules they hold (including pure symmetric `serde`), the actions an agent asks for, and what the rules decide for each.
 - `src/run.rs`: a run of the program of a CLI (`run` feature): `Run`, `Request`, `Speaker`, `Running`, and `Doing`.
 - `src/os.rs`: platform-specific process supervision and non-blocking I/O (`pidfd` on Linux, `kqueue` on macOS/BSD, Job Objects and pipe threads on Windows).
+- `src/models.rs`: sans-I/O model and reasoning effort catalog discovery (`ModelInfo`, `Models`).
 - `src/account.rs`: what is done with the account that a home folder holds: signing in, reading whether it is signed in and the limits of its plan, and signing out.
 - `src/claude.rs`: Claude Code: the arguments of its print mode, the JSON lines it reads and writes there, and the actions its tools stand for.
 - `src/codex.rs`: Codex: its app server, the JSON-RPC messages of a chat there, and the actions its requests stand for.
@@ -597,6 +613,7 @@ The files of the tests are under "Tests".
 - **No public generic ACP target.** On 6 December 2026 the owner decided to remove generic `Cli::Acp` compatibility ("let's remove our compatibility to ACP (we should only look at ACP in term of what we are missing)"). ACP remains strictly internal to Antigravity's `agy acp` transport, and serves as a reference for capabilities to unify across Claude Code, Codex and Antigravity.
 - **Cross-platform standard on `clic` v1, with versioned JSONL schema in the long-term plan.** On 6 December 2026 the owner decided to evolve the crate into a cross-platform standard built on `clic` v1.0.0, keeping the CLI JSONL protocol unversioned for now while the API matures, and keeping a versioned wire contract + generated JSON Schema for non-Rust tools in the long-term plan.
 - **Unified rich events and selectable streaming.** On 6 December 2026 the owner approved delivering both incremental streaming deltas and complete blocks (`Stream::{Blocks, Deltas, Both}`), attaching unified `Action` and structured `Diff`s to `Event::ToolCall`, and normalizing context window usage (`Event::Context`), plan updates (`Event::Plan`), and user questions (`Event::Question` + `Session::reply` / `Request::Reply`) across all three CLIs.
+- **Unified conversation inputs, mid-chat controls, and model discovery.** On 6 December 2026 the owner approved adding MCP server attachment (`McpServer`), multimodal inline image messages (`Message` / `Content`), conversation forking (`fork`), structured JSON output schemas (`output_schema`), mid-chat model and effort switching (`set_model` / `set_effort`), Antigravity screen `--effort`, and unified model catalog discovery (`Models` / `Run::models` / `agent models`).
 
 ## Long-term plan
 

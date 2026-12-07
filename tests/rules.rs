@@ -353,12 +353,34 @@ fn public_types_round_trip_through_pure_serde() {
         Permissions::Everything
     );
 
+    let mut mcp_servers = std::collections::BTreeMap::new();
+    mcp_servers.insert(
+        "docs".into(),
+        agent::McpServer::Stdio {
+            command: "npx".into(),
+            args: vec!["-y".into(), "@example/docs".into()],
+            env: std::collections::BTreeMap::from([("TOKEN".into(), "x".into())]),
+        },
+    );
+    mcp_servers.insert(
+        "api".into(),
+        agent::McpServer::Http {
+            url: "https://example.com/mcp".into(),
+            headers: std::collections::BTreeMap::from([(
+                "Authorization".into(),
+                "Bearer y".into(),
+            )]),
+        },
+    );
     let conv = Conversation {
         resume: Some("abc".into()),
+        fork: true,
         instructions: Some("Brief.".into()),
         model: Some("haiku".into()),
         effort: Some("low".into()),
         stream: agent::Stream::Both,
+        mcp_servers,
+        output_schema: Some(serde_json::json!({"type": "object"})),
         permissions: perms,
         used: Usage {
             input: 10,
@@ -402,6 +424,18 @@ fn public_types_round_trip_through_pure_serde() {
     assert_eq!(
         serde_json::from_str::<Outcome>(&serde_json::to_string(&outcome).unwrap()).unwrap(),
         outcome
+    );
+    let model = agent::ModelInfo {
+        id: "gpt-6.2-sol".into(),
+        name: Some("GPT-6.2-Sol".into()),
+        description: Some("Fast".into()),
+        efforts: vec!["low".into(), "high".into()],
+        default_effort: Some("low".into()),
+        is_default: true,
+    };
+    assert_eq!(
+        serde_json::from_str::<agent::ModelInfo>(&serde_json::to_string(&model).unwrap()).unwrap(),
+        model
     );
     for stream in [
         agent::Stream::Blocks,
@@ -477,5 +511,24 @@ fn public_types_round_trip_through_pure_serde() {
                 answers: None,
             }
         );
+        let send = Request::Send(agent::Message {
+            content: vec![
+                agent::Content::Text("Look".into()),
+                agent::Content::image_bytes(b"abc", "image/png"),
+            ],
+        });
+        assert_eq!(
+            serde_json::from_str::<Request>(&serde_json::to_string(&send).unwrap()).unwrap(),
+            send
+        );
+        for req in [
+            Request::SetModel("opus".into()),
+            Request::SetEffort("high".into()),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<Request>(&serde_json::to_string(&req).unwrap()).unwrap(),
+                req
+            );
+        }
     }
 }

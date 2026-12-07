@@ -17,11 +17,12 @@ use std::{env, fs, io};
 
 use crate::os;
 use crate::{
-    Cli, Conversation, Decision, Errand, Error, Event, Link, Mode, Operation, Outcome, Session,
+    Cli, Conversation, Decision, Errand, Error, Event, Link, Message, Mode, ModelInfo, Models,
+    Operation, Outcome, Session,
 };
 
 /// A run of the program of a CLI.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct Run {
@@ -63,8 +64,11 @@ pub struct Run {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Request {
-    /// A message for the agent, which starts a turn.
+    /// A plain-text message for the agent, which starts a turn.
     Message(String),
+    /// A structured message (text and/or images) for the agent, which starts a
+    /// turn.
+    Send(Message),
     /// The answer to the request for a permission that an
     /// [`Event::Permission`] carried, with the id it had. It does nothing
     /// when no request with this id waits for an answer.
@@ -79,6 +83,10 @@ pub enum Request {
     },
     /// Stop the turn, which then ends as interrupted.
     Interrupt,
+    /// Switch the model for subsequent turns of a chat.
+    SetModel(String),
+    /// Switch the reasoning effort level for subsequent turns of a chat.
+    SetEffort(String),
 }
 
 /// What the caller of a chat speaks to the agent through.
@@ -244,6 +252,20 @@ impl Run {
         let program = self.command(errand.arguments());
         let (handle, links) = os::start_errand(program, errand)?;
         Ok(Doing { handle, links })
+    }
+
+    /// Queries the available models and reasoning effort levels offered by
+    /// this CLI, leaving no background process behind.
+    pub fn models(&self) -> Result<Vec<ModelInfo>, Error> {
+        let mut probe = Models::new(self.cli);
+        let program = self.command(probe.arguments());
+        let opening = probe.opening();
+        let done_initially = probe.done_writing();
+        let succeeded = os::run_short(program, opening, done_initially, |bytes| {
+            probe.read(bytes);
+            probe.done_writing()
+        })?;
+        probe.outcome(succeeded)
     }
 }
 

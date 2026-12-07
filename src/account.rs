@@ -300,7 +300,7 @@ fn record(line: &str, waiting: &[u64], heard: &mut Heard) -> Option<u64> {
 
 /// A line without what a terminal reads as an escape: a colour, or the
 /// target of a link that the line shows as text too.
-fn plain(line: &str) -> String {
+pub(crate) fn plain(line: &str) -> String {
     let mut plain = String::new();
     let mut chars = line.chars().peekable();
     while let Some(char) = chars.next() {
