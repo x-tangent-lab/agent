@@ -6,10 +6,12 @@ use std::path::PathBuf;
 use std::{env, fs};
 
 use agent::{
-    Action, Cli, Content, Context, Diff, Event, Message, Plan, Run, SessionFiles, SessionInfo,
-    Step, StepStatus, parse_antigravity_list, parse_antigravity_load, parse_codex_list,
-    parse_codex_transcript, session_files, validate_session_id,
+    Action, Cli, Content, Context, Diff, Event, Message, SessionFiles, SessionInfo,
+    parse_antigravity_list, parse_antigravity_load, parse_codex_list, parse_codex_transcript,
+    session_files, validate_session_id,
 };
+#[cfg(feature = "run")]
+use agent::{Plan, Run, Step, StepStatus};
 use serde_json::json;
 
 fn temp_home(tag: &str) -> PathBuf {
@@ -35,6 +37,7 @@ fn invalid_session_ids_are_rejected() {
 
 /// Claude Code sessions support full disk-backed list, read, files, fork, and
 /// delete without touching unrelated sessions.
+#[cfg(feature = "run")]
 #[test]
 fn claude_session_lifecycle_list_read_files_fork_and_delete() {
     let home = temp_home("claude");
