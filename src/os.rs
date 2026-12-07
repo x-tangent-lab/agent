@@ -98,9 +98,9 @@ impl Bridge {
 }
 
 #[cfg(unix)]
-pub(crate) use unix::{DoingHandle, Stop, Wake, start_errand, start_session};
+pub(crate) use unix::{DoingHandle, Stop, Wake, run_short, start_errand, start_session};
 #[cfg(windows)]
-pub(crate) use windows::{DoingHandle, Stop, Wake, start_errand, start_session};
+pub(crate) use windows::{DoingHandle, Stop, Wake, run_short, start_errand, start_session};
 
 #[cfg(unix)]
 mod unix {
@@ -382,6 +382,79 @@ mod unix {
             },
             links,
         ))
+    }
+
+    /// Runs a short-lived supervised CLI command, writing `opening` to its
+    /// stdin, forwarding combined stdout/stderr chunks to `on_bytes`, closing
+    /// stdin once `done_initially` or `on_bytes` returns `true`, and returning
+    /// whether the program exited successfully.
+    pub(crate) fn run_short(
+        mut program: Command,
+        opening: Vec<u8>,
+        done_initially: bool,
+        mut on_bytes: impl FnMut(&[u8]) -> bool,
+    ) -> io::Result<bool> {
+        let (mut output, written) = pipe()?;
+        program
+            .stdin(Stdio::piped())
+            .stdout(written.try_clone()?)
+            .stderr(written);
+        let mut group = Group::start(&mut program)?;
+        drop(program);
+        let ended = match ExitWatcher::open(&group.program).and_then(|ended| {
+            never_wait(&output)?;
+            Ok(ended)
+        }) {
+            Ok(ended) => ended,
+            Err(error) => {
+                let _ = group.end();
+                return Err(error);
+            }
+        };
+        let mut input = group.program.stdin.take();
+        if !opening.is_empty()
+            && let Some(stdin) = &mut input
+            && (stdin.write_all(&opening).is_err() || stdin.flush().is_err())
+        {
+            input = None;
+        }
+        if done_initially {
+            input = None;
+        }
+        let mut bytes = vec![0; 64 * 1024];
+        loop {
+            let mut watch = [
+                PollFd::new(&output, PollFlags::IN),
+                PollFd::new(&ended, PollFlags::IN),
+            ];
+            match poll(&mut watch, None) {
+                Err(Errno::INTR) => continue,
+                Err(_) => break,
+                Ok(_) => {}
+            }
+            let over = !watch[1].revents().is_empty();
+            let mut open = true;
+            loop {
+                match output.read(&mut bytes) {
+                    Ok(length @ 1..) => {
+                        if on_bytes(&bytes[..length]) {
+                            input = None;
+                        }
+                    }
+                    Err(error) if not_now(&error) => break,
+                    Ok(0) | Err(_) => {
+                        open = false;
+                        break;
+                    }
+                }
+            }
+            if !open || over {
+                break;
+            }
+        }
+        drop(input);
+        let status = group.wait()?;
+        Ok(status.success())
     }
 
     fn watch(program: &mut Child) -> io::Result<(ExitWatcher, ChildStdin, ChildStdout)> {
@@ -1039,5 +1112,48 @@ mod windows {
             },
             links,
         ))
+    }
+
+    pub(crate) fn run_short(
+        mut program: Command,
+        opening: Vec<u8>,
+        done_initially: bool,
+        mut on_bytes: impl FnMut(&[u8]) -> bool + Send,
+    ) -> io::Result<bool> {
+        let (mut output, written) = pipe()?;
+        program
+            .stdin(Stdio::piped())
+            .stdout(written.try_clone()?)
+            .stderr(written);
+        let mut group = Group::start(&mut program)?;
+        drop(program);
+        let mut input = group.program.stdin.take();
+        if !opening.is_empty()
+            && let Some(stdin) = &mut input
+            && (stdin.write_all(&opening).is_err() || stdin.flush().is_err())
+        {
+            input = None;
+        }
+        if done_initially {
+            input = None;
+        }
+        let status = thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut bytes = vec![0; 64 * 1024];
+                loop {
+                    match output.read(&mut bytes) {
+                        Ok(length @ 1..) => {
+                            if on_bytes(&bytes[..length]) {
+                                input = None;
+                            }
+                        }
+                        Ok(0) | Err(_) => break,
+                    }
+                }
+                drop(input);
+            });
+            group.wait()
+        })?;
+        Ok(status.success())
     }
 }

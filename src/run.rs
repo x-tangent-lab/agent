@@ -17,8 +17,8 @@ use std::{env, fs, io};
 
 use crate::os;
 use crate::{
-    Cli, Conversation, Decision, Errand, Error, Event, Link, Message, Mode, Operation, Outcome,
-    Session,
+    Cli, Conversation, Decision, Errand, Error, Event, Link, Message, Mode, ModelInfo, Models,
+    Operation, Outcome, Session,
 };
 
 /// A run of the program of a CLI.
@@ -252,6 +252,20 @@ impl Run {
         let program = self.command(errand.arguments());
         let (handle, links) = os::start_errand(program, errand)?;
         Ok(Doing { handle, links })
+    }
+
+    /// Queries the available models and reasoning effort levels offered by
+    /// this CLI, leaving no background process behind.
+    pub fn models(&self) -> Result<Vec<ModelInfo>, Error> {
+        let mut probe = Models::new(self.cli);
+        let program = self.command(probe.arguments());
+        let opening = probe.opening();
+        let done_initially = probe.done_writing();
+        let succeeded = os::run_short(program, opening, done_initially, |bytes| {
+            probe.read(bytes);
+            probe.done_writing()
+        })?;
+        probe.outcome(succeeded)
     }
 }
 

@@ -56,6 +56,8 @@ enum Subcommand {
     Run,
     /// Open the CLI's own terminal screen for the conversation.
     Terminal,
+    /// List available models and supported reasoning effort levels.
+    Models,
     /// Sign in the account of the home folder.
     SignIn,
     /// Read account sign-in status and plan limits.
@@ -532,6 +534,7 @@ fn main() -> ExitCode {
             .terminal()
             .map(status)
             .map_err(|error| failed(&run, error).into()),
+        Subcommand::Models => list_models(&run),
         Subcommand::SignIn => errand(&run, Operation::SignIn),
         Subcommand::Account => errand(&run, Operation::Read),
         Subcommand::SignOut => errand(&run, Operation::SignOut),
@@ -541,6 +544,22 @@ fn main() -> ExitCode {
         eprintln!("agent: {error}");
         exit::FAILED
     }))
+}
+
+/// Queries the models available from the CLI and prints them as a line of JSON.
+fn list_models(run: &Run) -> Result<u8, Box<dyn Error>> {
+    match run.models() {
+        Ok(models) => {
+            let mut printed = io::stdout().lock();
+            writeln!(printed, "{}", serde_json::to_string(&models)?)?;
+            Ok(exit::OK)
+        }
+        Err(AgentError::ErrandFailed(reason)) => {
+            eprintln!("agent: {reason}");
+            Ok(exit::ERROR)
+        }
+        Err(error) => Err(failed(run, error).into()),
+    }
 }
 
 /// Does an errand on the account of the home folder of a run, and prints

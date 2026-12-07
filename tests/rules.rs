@@ -425,6 +425,18 @@ fn public_types_round_trip_through_pure_serde() {
         serde_json::from_str::<Outcome>(&serde_json::to_string(&outcome).unwrap()).unwrap(),
         outcome
     );
+    let model = agent::ModelInfo {
+        id: "gpt-6.2-sol".into(),
+        name: Some("GPT-6.2-Sol".into()),
+        description: Some("Fast".into()),
+        efforts: vec!["low".into(), "high".into()],
+        default_effort: Some("low".into()),
+        is_default: true,
+    };
+    assert_eq!(
+        serde_json::from_str::<agent::ModelInfo>(&serde_json::to_string(&model).unwrap()).unwrap(),
+        model
+    );
     for stream in [
         agent::Stream::Blocks,
         agent::Stream::Deltas,

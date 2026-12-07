@@ -2,7 +2,7 @@
 //! 2026, cut down: where to sign in, what came of it, and the limits of a
 //! plan. No test here starts a program.
 
-use agent::{Cli, Errand, Error, Limit, Link, Operation, Outcome};
+use agent::{Cli, Errand, Error, Limit, Link, ModelInfo, Models, Operation, Outcome};
 
 fn failed(result: Result<Outcome, Error>) -> String {
     match result {
@@ -240,4 +240,114 @@ fn antigravity_reads_an_account_from_its_lines() {
     );
     assert_eq!(errand.outcome(true).unwrap(), Outcome::SignedOut);
     assert!(errand.done_writing());
+}
+
+/// Model discovery parses each CLI's catalog uniformly, regardless of byte
+/// chunking, and reports errors cleanly.
+#[test]
+fn each_cli_lists_available_models_and_efforts() {
+    let feed = |cli: Cli, bytes: &str, ok: bool| {
+        let mut whole = Models::new(cli);
+        whole.read(bytes.as_bytes());
+        let mut single = Models::new(cli);
+        for b in bytes.as_bytes() {
+            single.read(&[*b]);
+        }
+        assert_eq!(whole.done_writing(), single.done_writing());
+        let a = whole.outcome(ok);
+        let b = single.outcome(ok);
+        match (&a, &b) {
+            (Ok(x), Ok(y)) => assert_eq!(x, y),
+            (Err(Error::ErrandFailed(x)), Err(Error::ErrandFailed(y))) => assert_eq!(x, y),
+            _ => panic!("chunking mismatch: {a:?} vs {b:?}"),
+        }
+        (whole.done_writing(), a)
+    };
+
+    // Claude Code: initialize control_response.
+    let claude = concat!(
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"models":["#,
+        r#"{"value":"default","displayName":"Default","description":"Best","supportedEffortLevels":["low","high"]},"#,
+        r#"{"value":"claude-haiku-4-5","displayName":"Haiku","description":"Fast"}"#,
+        r#"]}}}"#,
+        "\n",
+    );
+    let (done, listed) = feed(Cli::ClaudeCode, claude, true);
+    assert!(done);
+    assert_eq!(
+        listed.unwrap(),
+        [
+            ModelInfo {
+                id: "default".into(),
+                name: Some("Default".into()),
+                description: Some("Best".into()),
+                efforts: vec!["low".into(), "high".into()],
+                default_effort: None,
+                is_default: true,
+            },
+            ModelInfo {
+                id: "claude-haiku-4-5".into(),
+                name: Some("Haiku".into()),
+                description: Some("Fast".into()),
+                efforts: Vec::new(),
+                default_effort: None,
+                is_default: false,
+            },
+        ]
+    );
+
+    // Codex: model/list skips hidden entries and extracts effort levels + default.
+    let codex = concat!(
+        r#"{"id":0,"result":{}}"#,
+        "\n",
+        r#"{"id":1,"result":{"data":["#,
+        r#"{"id":"gpt-6.2-sol","model":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","description":"Go-to","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast"},{"reasoningEffort":"medium","description":"Balanced"}]},"#,
+        r#"{"id":"hidden-1","model":"hidden-1","displayName":"Hidden","description":"","hidden":true,"isDefault":false,"defaultReasoningEffort":"low","supportedReasoningEfforts":[]}"#,
+        r#"]}}"#,
+        "\n",
+    );
+    let (done, listed) = feed(Cli::Codex, codex, true);
+    assert!(done);
+    assert_eq!(
+        listed.unwrap(),
+        [ModelInfo {
+            id: "gpt-6.2-sol".into(),
+            name: Some("GPT-6.2-Sol".into()),
+            description: Some("Go-to".into()),
+            efforts: vec!["low".into(), "medium".into()],
+            default_effort: Some("medium".into()),
+            is_default: true,
+        }]
+    );
+
+    // Antigravity: `agy models` strips spinner carriage returns and ANSI escapes.
+    let agy = concat!(
+        "\r\x1b[36m⠋ Fetching available models...\x1b[0m\rgemini-4-neon-high      Gemini 4 Neon (High)\n",
+        "gemini-3.8-flash-low    Gemini 3.8 Flash (Low)\n",
+    );
+    let (done, listed) = feed(Cli::Antigravity, agy, true);
+    assert!(done);
+    assert_eq!(
+        listed.unwrap(),
+        [
+            ModelInfo {
+                id: "gemini-4-neon-high".into(),
+                name: Some("Gemini 4 Neon (High)".into()),
+                description: None,
+                efforts: Vec::new(),
+                default_effort: None,
+                is_default: false,
+            },
+            ModelInfo {
+                id: "gemini-3.8-flash-low".into(),
+                name: Some("Gemini 3.8 Flash (Low)".into()),
+                description: None,
+                efforts: Vec::new(),
+                default_effort: None,
+                is_default: false,
+            },
+        ]
+    );
+    let (_, failed_agy) = feed(Cli::Antigravity, "Error: not logged in\n", false);
+    assert!(matches!(failed_agy, Err(Error::ErrandFailed(msg)) if msg == "Error: not logged in"));
 }
