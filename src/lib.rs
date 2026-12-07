@@ -15,7 +15,7 @@ mod rules;
 #[cfg(feature = "run")]
 mod run;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -158,6 +158,20 @@ pub enum Mode {
     Chat,
 }
 
+/// How the agent's text and reasoning are delivered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum Stream {
+    /// Only complete [`Event::Text`] and [`Event::Thinking`] blocks.
+    #[default]
+    Blocks,
+    /// Only incremental [`Event::TextDelta`] and [`Event::ThinkingDelta`] chunks.
+    Deltas,
+    /// Both incremental deltas as they arrive and complete blocks once finished.
+    Both,
+}
+
 /// What a conversation is opened with. It takes place in the folder where
 /// the caller starts the program.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -175,6 +189,9 @@ pub struct Conversation {
     /// How hard the model thinks, under the name the CLI knows the level
     /// by. `None` leaves the choice to the CLI.
     pub effort: Option<String>,
+    /// How text and reasoning are delivered: complete blocks, incremental
+    /// deltas, or both.
+    pub stream: Stream,
     pub permissions: Permissions,
     /// The tokens that the conversation used before, for one that is
     /// resumed: what the last [`Event::Usage`] of its earlier runs said.
@@ -208,14 +225,24 @@ pub enum Event {
     Conversation(String),
     /// Text the agent wrote.
     Text(String),
+    /// An incremental chunk of text the agent is writing.
+    TextDelta(String),
     /// Reasoning the agent shows.
     Thinking(String),
-    /// The agent starts to use a tool. The name and the input are the ones
-    /// of its CLI.
+    /// An incremental chunk of reasoning the agent is showing.
+    ThinkingDelta(String),
+    /// The agent starts to use a tool. `action` classifies the call in shared
+    /// terms across all CLIs; `name` and `input` keep the CLI's own tool call.
     ToolCall {
         id: String,
+        action: Action,
         name: String,
         input: Value,
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Vec::is_empty")
+        )]
+        diffs: Vec<Diff>,
     },
     /// The use of a tool ended. A [`Event::ToolCall`] with the same id
     /// came before.
@@ -233,14 +260,88 @@ pub enum Event {
         tool: String,
         input: Value,
     },
+    /// The agent asks the caller one or more questions and waits for
+    /// [`Session::reply`] with this id.
+    Question {
+        id: String,
+        questions: Vec<Question>,
+    },
     /// The tokens that the conversation used so far, from its start,
     /// earlier runs of its program included.
     Usage(Usage),
+    /// Current occupancy of the model's context window.
+    Context(Context),
+    /// The agent's current plan or checklist of steps.
+    Plan(Plan),
     /// The turn is over.
     Ended(End),
     /// A message that has no meaning in these terms, as the program wrote
     /// it. A line that is not JSON comes as a text.
     Other(Value),
+}
+
+/// A question the agent asks the caller, awaiting [`Session::reply`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Question {
+    /// Identifier used as the key in the answers map passed to [`Session::reply`].
+    pub id: String,
+    /// Short label or header for the question, if the CLI gave one.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub header: Option<String>,
+    /// Full question text shown to the user.
+    pub prompt: String,
+    /// Predefined choices; empty when the question expects free-form text.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub options: Vec<QuestionOption>,
+    /// Whether multiple options may be selected.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub multi_select: bool,
+    /// Whether the answer is sensitive (such as a secret or token).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub secret: bool,
+}
+
+/// One selectable option in a [`Question`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct QuestionOption {
+    pub label: String,
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub description: Option<String>,
+}
+
+/// A file edit attached to an [`Event::ToolCall`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Diff {
+    pub path: PathBuf,
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub old: Option<String>,
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub new: Option<String>,
+    /// Unified patch text when the CLI reports a patch instead of old and new
+    /// text.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub patch: Option<String>,
 }
 
 /// How a turn ended.
@@ -270,6 +371,60 @@ pub struct Usage {
     pub stored: u64,
     /// The tokens it wrote, its reasoning included.
     pub output: u64,
+}
+
+/// Current occupancy of the model's context window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Context {
+    /// Tokens currently occupying the context window.
+    pub used: u64,
+    /// Maximum tokens the model's context window holds.
+    pub size: u64,
+}
+
+/// A plan or checklist of steps the agent is working through.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Plan {
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub explanation: Option<String>,
+    pub steps: Vec<Step>,
+}
+
+/// One step in an agent's [`Plan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Step {
+    pub description: String,
+    pub status: StepStatus,
+}
+
+/// Progress state of a [`Step`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum StepStatus {
+    Pending,
+    InProgress,
+    Done,
+    Skipped,
+    Failed,
+}
+
+/// Normalizes a CLI-specific step status string into [`StepStatus`].
+pub(crate) fn step_status(raw: &str) -> StepStatus {
+    match raw {
+        "in_progress" | "inProgress" | "in-progress" => StepStatus::InProgress,
+        "completed" | "done" => StepStatus::Done,
+        "skipped" | "cancelled" | "canceled" => StepStatus::Skipped,
+        "failed" => StepStatus::Failed,
+        _ => StepStatus::Pending,
+    }
 }
 
 impl Usage {
@@ -320,6 +475,7 @@ pub struct Session {
     /// The files to write in the home folder of the program.
     files: Vec<(PathBuf, Vec<u8>)>,
     mode: Mode,
+    stream: Stream,
     chat: Box<dyn Chat + Send>,
     permissions: Permissions,
     /// The folder of the conversation, where the paths of the rules start.
@@ -329,6 +485,8 @@ pub struct Session {
     /// The action of each request that waits for the caller's answer, by
     /// its id.
     asked: HashMap<String, Action>,
+    /// The ids of question requests waiting for the caller's reply.
+    questions: HashSet<String>,
     /// Whether the caller has nothing more to write in a one-shot run.
     done_writing: bool,
     /// The start of a line whose end has not come yet.
@@ -363,6 +521,13 @@ pub(crate) trait Chat {
     /// The messages that answer a request for a permission: they allow it,
     /// or deny it.
     fn answer(&mut self, request: &str, allow: bool) -> Vec<Value>;
+    /// The messages that reply to a question request, or decline it when
+    /// `answers` is `None`.
+    fn reply(
+        &mut self,
+        request: &str,
+        answers: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> Vec<Value>;
     /// The messages that stop the turn.
     fn interrupt(&mut self) -> Vec<Value>;
     /// Whether a message waits to be sent, or a turn is not over.
@@ -389,11 +554,13 @@ impl Session {
             arguments: setup.arguments,
             files: setup.files,
             mode,
+            stream: conversation.stream,
             chat: setup.chat,
             permissions: conversation.permissions.clone(),
             folder: folder.to_owned(),
             allowed: Vec::new(),
             asked: HashMap::new(),
+            questions: HashSet::new(),
             done_writing: false,
             unread: Vec::new(),
             conversation: None,
@@ -451,6 +618,21 @@ impl Session {
         lines(&self.chat.answer(request, decision != Decision::Deny))
     }
 
+    /// What to write to reply to the questions that an [`Event::Question`]
+    /// carried. Pass `Some(answers)` mapping each question's `id` to its
+    /// selected option(s) or free-form answer(s), or `None` to decline. It is
+    /// nothing when no question with this id waits for a reply.
+    pub fn reply(
+        &mut self,
+        request: &str,
+        answers: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> Vec<u8> {
+        if !self.questions.remove(request) {
+            return Vec::new();
+        }
+        lines(&self.chat.reply(request, answers))
+    }
+
     /// Whether a chat has work that is not over: a message that the session
     /// holds until the program can take it, or a turn that has not ended.
     /// A program whose input is closed meanwhile may drop that work.
@@ -498,6 +680,8 @@ impl Session {
         }
         self.unread.drain(..start);
         events.retain_mut(|event| match event {
+            Event::TextDelta(_) | Event::ThinkingDelta(_) => self.stream != Stream::Blocks,
+            Event::Text(_) | Event::Thinking(_) => self.stream != Stream::Deltas,
             Event::Usage(usage) => {
                 self.used = match self.chat.counts_turns() {
                     true => self.used.added(*usage),
@@ -520,11 +704,21 @@ impl Session {
                 }
                 ruling == Ruling::Ask
             }
+            Event::Question { id, .. } => {
+                if self.mode == Mode::OneShot {
+                    replies.extend(self.chat.reply(id, None));
+                    false
+                } else {
+                    self.questions.insert(id.clone());
+                    true
+                }
+            }
             Event::Ended(_) => {
                 self.done_writing |= self.mode == Mode::OneShot;
                 // The program no longer waits for the answers it asked for
                 // during the turn.
                 self.asked.clear();
+                self.questions.clear();
                 true
             }
             Event::Conversation(id) if id.is_empty() || self.conversation.as_ref() == Some(id) => {

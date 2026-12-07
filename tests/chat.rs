@@ -3,11 +3,12 @@
 //! open. The messages are written by hand here, since the real CLIs do not
 //! send them on demand.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use agent::{
-    Cli, Conversation, Covers, Decision, End, Event, Mode, Permissions, Rule, Ruling, Session,
-    Usage,
+    Action, Cli, Context, Conversation, Covers, Decision, Diff, End, Event, Mode, Permissions,
+    Plan, Question, QuestionOption, Rule, Ruling, Session, Step, StepStatus, Stream, Usage,
 };
 use serde_json::{Value, json};
 
@@ -351,8 +352,10 @@ fn what_antigravity_sends_in_pieces_comes_whole_and_in_order() {
             Event::Text("hello".to_owned()),
             Event::ToolCall {
                 id: "t".to_owned(),
+                action: Action::Other("run_command".to_owned()),
                 name: "run_command".to_owned(),
                 input: json!({}),
+                diffs: Vec::new(),
             },
             Event::ToolResult {
                 id: "t".to_owned(),
@@ -796,4 +799,812 @@ fn the_count_of_tokens_covers_the_whole_conversation() {
         output: 40,
     };
     assert_eq!(counted(read(&mut codex, update).0), [whole]);
+}
+
+/// Every `Event::ToolCall` carries a unified `action` alongside the CLI's
+/// native name and input, plus structured `diffs` for file edits.
+#[test]
+fn tool_calls_report_unified_actions_and_diffs_across_clis() {
+    let mut claude = chat(Cli::ClaudeCode);
+    let claude_msg = json!({
+        "type": "assistant",
+        "message": {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "e1",
+                    "name": "Edit",
+                    "input": {"file_path": "/work/a.rs", "old_string": "old", "new_string": "new"}
+                },
+                {
+                    "type": "tool_use",
+                    "id": "m1",
+                    "name": "MultiEdit",
+                    "input": {
+                        "file_path": "/work/b.rs",
+                        "edits": [
+                            {"old_string": "a", "new_string": "b"},
+                            {"old_string": "c", "new_string": "d"}
+                        ]
+                    }
+                },
+                {
+                    "type": "tool_use",
+                    "id": "w1",
+                    "name": "Write",
+                    "input": {"file_path": "/work/c.rs", "content": "hello"}
+                },
+                {
+                    "type": "tool_use",
+                    "id": "c1",
+                    "name": "Bash",
+                    "input": {"command": "cargo test"}
+                }
+            ]
+        }
+    });
+    let (events, _) = read(&mut claude, claude_msg);
+    assert_eq!(
+        events,
+        [
+            Event::ToolCall {
+                id: "e1".into(),
+                action: Action::Write(vec!["/work/a.rs".into()]),
+                name: "Edit".into(),
+                input: json!({"file_path": "/work/a.rs", "old_string": "old", "new_string": "new"}),
+                diffs: vec![Diff {
+                    path: "/work/a.rs".into(),
+                    old: Some("old".into()),
+                    new: Some("new".into()),
+                    patch: None,
+                }],
+            },
+            Event::ToolCall {
+                id: "m1".into(),
+                action: Action::Write(vec!["/work/b.rs".into()]),
+                name: "MultiEdit".into(),
+                input: json!({
+                    "file_path": "/work/b.rs",
+                    "edits": [
+                        {"old_string": "a", "new_string": "b"},
+                        {"old_string": "c", "new_string": "d"}
+                    ]
+                }),
+                diffs: vec![
+                    Diff {
+                        path: "/work/b.rs".into(),
+                        old: Some("a".into()),
+                        new: Some("b".into()),
+                        patch: None,
+                    },
+                    Diff {
+                        path: "/work/b.rs".into(),
+                        old: Some("c".into()),
+                        new: Some("d".into()),
+                        patch: None,
+                    },
+                ],
+            },
+            Event::ToolCall {
+                id: "w1".into(),
+                action: Action::Write(vec!["/work/c.rs".into()]),
+                name: "Write".into(),
+                input: json!({"file_path": "/work/c.rs", "content": "hello"}),
+                diffs: vec![Diff {
+                    path: "/work/c.rs".into(),
+                    old: None,
+                    new: Some("hello".into()),
+                    patch: None,
+                }],
+            },
+            Event::ToolCall {
+                id: "c1".into(),
+                action: Action::Command("cargo test".into()),
+                name: "Bash".into(),
+                input: json!({"command": "cargo test"}),
+                diffs: Vec::new(),
+            },
+        ]
+    );
+
+    let mut codex = chat(Cli::Codex);
+    codex.opening();
+    let patch = "@@ -1 +1 @@\n-old\n+new\n";
+    let fc = json!({
+        "method": "item/started",
+        "params": {
+            "item": {
+                "id": "fc1",
+                "type": "fileChange",
+                "changes": [{"path": "/work/a.rs", "kind": {"type": "update"}, "diff": patch}]
+            }
+        }
+    });
+    let cmd = json!({
+        "method": "item/started",
+        "params": {
+            "item": {"id": "cmd1", "type": "commandExecution", "command": "/bin/sh -lc 'cargo check'"}
+        }
+    });
+    let mcp = json!({
+        "method": "item/started",
+        "params": {
+            "item": {"id": "mcp1", "type": "mcpToolCall", "server": "docs", "tool": "search"}
+        }
+    });
+    let search = json!({
+        "method": "item/started",
+        "params": {
+            "item": {"id": "ws1", "type": "webSearch", "query": "rust"}
+        }
+    });
+    let mut events = Vec::new();
+    for msg in [fc, cmd, mcp, search] {
+        events.extend(read(&mut codex, msg).0);
+    }
+    assert_eq!(
+        events,
+        [
+            Event::ToolCall {
+                id: "fc1".into(),
+                action: Action::Write(vec!["/work/a.rs".into()]),
+                name: "fileChange".into(),
+                input: json!({
+                    "id": "fc1",
+                    "type": "fileChange",
+                    "changes": [{"path": "/work/a.rs", "kind": {"type": "update"}, "diff": patch}]
+                }),
+                diffs: vec![Diff {
+                    path: "/work/a.rs".into(),
+                    old: None,
+                    new: None,
+                    patch: Some(patch.into()),
+                }],
+            },
+            Event::ToolCall {
+                id: "cmd1".into(),
+                action: Action::Command("cargo check".into()),
+                name: "commandExecution".into(),
+                input: json!({"id": "cmd1", "type": "commandExecution", "command": "/bin/sh -lc 'cargo check'"}),
+                diffs: Vec::new(),
+            },
+            Event::ToolCall {
+                id: "mcp1".into(),
+                action: Action::Mcp {
+                    server: "docs".into(),
+                    tool: "search".into(),
+                },
+                name: "mcpToolCall".into(),
+                input: json!({"id": "mcp1", "type": "mcpToolCall", "server": "docs", "tool": "search"}),
+                diffs: Vec::new(),
+            },
+            Event::ToolCall {
+                id: "ws1".into(),
+                action: Action::Search("rust".into()),
+                name: "webSearch".into(),
+                input: json!({"id": "ws1", "type": "webSearch", "query": "rust"}),
+                diffs: Vec::new(),
+            },
+        ]
+    );
+
+    let mut antigravity = chat(Cli::Antigravity);
+    open_antigravity(&mut antigravity);
+    let update = |u: Value| json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": u}});
+    let acp_diff = update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "a1",
+        "name": "edit_file",
+        "rawInput": {"Path": "/work/x.rs"},
+        "content": [{"type": "diff", "path": "/work/x.rs", "oldText": "before", "newText": "after"}]
+    }));
+    let raw_replace = update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "a2",
+        "name": "replace_file_content",
+        "rawInput": {
+            "TargetFile": "/work/y.rs",
+            "TargetContent": "one",
+            "ReplacementContent": "two"
+        }
+    }));
+    let raw_write = update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "a3",
+        "name": "write_file",
+        "rawInput": {"Path": "/work/z.rs", "Content": "fresh"}
+    }));
+    let mut events = Vec::new();
+    for msg in [acp_diff, raw_replace, raw_write] {
+        events.extend(read(&mut antigravity, msg).0);
+    }
+    assert_eq!(
+        events,
+        [
+            Event::ToolCall {
+                id: "a1".into(),
+                action: Action::Write(vec!["/work/x.rs".into()]),
+                name: "edit_file".into(),
+                input: json!({"Path": "/work/x.rs"}),
+                diffs: vec![Diff {
+                    path: "/work/x.rs".into(),
+                    old: Some("before".into()),
+                    new: Some("after".into()),
+                    patch: None,
+                }],
+            },
+            Event::ToolCall {
+                id: "a2".into(),
+                action: Action::Write(vec!["/work/y.rs".into()]),
+                name: "replace_file_content".into(),
+                input: json!({
+                    "TargetFile": "/work/y.rs",
+                    "TargetContent": "one",
+                    "ReplacementContent": "two"
+                }),
+                diffs: vec![Diff {
+                    path: "/work/y.rs".into(),
+                    old: Some("one".into()),
+                    new: Some("two".into()),
+                    patch: None,
+                }],
+            },
+            Event::ToolCall {
+                id: "a3".into(),
+                action: Action::Write(vec!["/work/z.rs".into()]),
+                name: "write_file".into(),
+                input: json!({"Path": "/work/z.rs", "Content": "fresh"}),
+                diffs: vec![Diff {
+                    path: "/work/z.rs".into(),
+                    old: None,
+                    new: Some("fresh".into()),
+                    patch: None,
+                }],
+            },
+        ]
+    );
+}
+
+/// `Conversation::stream` selects complete blocks, incremental deltas, or both
+/// uniformly across all CLIs, and asks Claude Code for partial messages only
+/// when deltas are requested.
+#[test]
+fn streaming_modes_deliver_blocks_deltas_or_both_across_clis() {
+    let make = |cli, stream| {
+        let conv = Conversation {
+            stream,
+            ..Conversation::default()
+        };
+        Session::new(cli, Mode::Chat, &conv, Path::new(FOLDER))
+    };
+
+    // Claude Code flag and stream_event handling.
+    let claude_blocks = make(Cli::ClaudeCode, Stream::Blocks);
+    assert!(
+        !claude_blocks
+            .arguments()
+            .iter()
+            .any(|a| a == "--include-partial-messages")
+    );
+    let claude_deltas = make(Cli::ClaudeCode, Stream::Deltas);
+    assert!(
+        claude_deltas
+            .arguments()
+            .iter()
+            .any(|a| a == "--include-partial-messages")
+    );
+    let claude_both = make(Cli::ClaudeCode, Stream::Both);
+    assert!(
+        claude_both
+            .arguments()
+            .iter()
+            .any(|a| a == "--include-partial-messages")
+    );
+
+    let claude_wire = [
+        json!({"type": "stream_event", "event": {"type": "message_start"}}),
+        json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "hm"}}}),
+        json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": ""}}}),
+        json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "hi"}}}),
+        json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "!"}}}),
+        json!({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "hi!"}]}}),
+    ];
+    let run_seq = |mut s: Session, msgs: &[Value]| -> Vec<Event> {
+        let mut out = Vec::new();
+        for m in msgs {
+            out.extend(read(&mut s, m.clone()).0);
+        }
+        out
+    };
+    assert_eq!(
+        run_seq(claude_blocks, &claude_wire),
+        [Event::Thinking("hm".into()), Event::Text("hi!".into())]
+    );
+    assert_eq!(
+        run_seq(claude_deltas, &claude_wire),
+        [
+            Event::ThinkingDelta("hm".into()),
+            Event::TextDelta("hi".into()),
+            Event::TextDelta("!".into()),
+        ]
+    );
+    assert_eq!(
+        run_seq(claude_both, &claude_wire),
+        [
+            Event::ThinkingDelta("hm".into()),
+            Event::TextDelta("hi".into()),
+            Event::TextDelta("!".into()),
+            Event::Thinking("hm".into()),
+            Event::Text("hi!".into()),
+        ]
+    );
+
+    // Codex delta notifications and completed items.
+    let codex_wire = [
+        json!({"method": "item/reasoning/summaryPartAdded", "params": {}}),
+        json!({"method": "item/reasoning/summaryTextDelta", "params": {"delta": "plan"}}),
+        json!({"method": "item/reasoning/textDelta", "params": {"delta": "!"}}),
+        json!({"method": "item/completed", "params": {"item": {"id": "r1", "type": "reasoning", "summary": ["plan!"]}}}),
+        json!({"method": "item/agentMessage/delta", "params": {"delta": "ok"}}),
+        json!({"method": "item/agentMessage/delta", "params": {"delta": ""}}),
+        json!({"method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "ok"}}}),
+    ];
+    assert_eq!(
+        run_seq(make(Cli::Codex, Stream::Blocks), &codex_wire),
+        [Event::Thinking("plan!".into()), Event::Text("ok".into())]
+    );
+    assert_eq!(
+        run_seq(make(Cli::Codex, Stream::Deltas), &codex_wire),
+        [
+            Event::ThinkingDelta("plan".into()),
+            Event::ThinkingDelta("!".into()),
+            Event::TextDelta("ok".into()),
+        ]
+    );
+    assert_eq!(
+        run_seq(make(Cli::Codex, Stream::Both), &codex_wire),
+        [
+            Event::ThinkingDelta("plan".into()),
+            Event::ThinkingDelta("!".into()),
+            Event::Thinking("plan!".into()),
+            Event::TextDelta("ok".into()),
+            Event::Text("ok".into()),
+        ]
+    );
+
+    // Antigravity chunks emit deltas immediately and flush complete blocks on boundaries.
+    let run_agy = |stream| {
+        let mut s = make(Cli::Antigravity, stream);
+        open_antigravity(&mut s);
+        let turn = &messages(&s.message("go"))[0];
+        let chunk = |kind: &str, text: &str| {
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": "s", "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}}
+            })
+        };
+        let msgs = [
+            chunk("agent_thought_chunk", "a"),
+            chunk("agent_thought_chunk", "b"),
+            chunk("agent_message_chunk", "x"),
+            chunk("agent_message_chunk", "y"),
+            json!({"jsonrpc": "2.0", "id": turn["id"], "result": {"stopReason": "end_turn"}}),
+        ];
+        run_seq(s, &msgs)
+    };
+    assert_eq!(
+        run_agy(Stream::Blocks),
+        [
+            Event::Thinking("ab".into()),
+            Event::Text("xy".into()),
+            Event::Ended(End::Done),
+        ]
+    );
+    assert_eq!(
+        run_agy(Stream::Deltas),
+        [
+            Event::ThinkingDelta("a".into()),
+            Event::ThinkingDelta("b".into()),
+            Event::TextDelta("x".into()),
+            Event::TextDelta("y".into()),
+            Event::Ended(End::Done),
+        ]
+    );
+    assert_eq!(
+        run_agy(Stream::Both),
+        [
+            Event::ThinkingDelta("a".into()),
+            Event::ThinkingDelta("b".into()),
+            Event::Thinking("ab".into()),
+            Event::TextDelta("x".into()),
+            Event::TextDelta("y".into()),
+            Event::Text("xy".into()),
+            Event::Ended(End::Done),
+        ]
+    );
+}
+
+/// Context window occupancy and plan progress updates are normalized into
+/// `Event::Context` and `Event::Plan` across all three CLIs.
+#[test]
+fn context_window_and_plans_normalize_across_clis() {
+    // Claude Code: TodoWrite -> Plan, result -> Context from last iteration + modelUsage.
+    let mut claude = chat(Cli::ClaudeCode);
+    let init =
+        json!({"type": "system", "subtype": "init", "session_id": "s", "model": "claude-haiku"});
+    let todo = json!({
+        "type": "assistant",
+        "message": {
+            "model": "claude-haiku",
+            "content": [{
+                "type": "tool_use",
+                "id": "t1",
+                "name": "TodoWrite",
+                "input": {
+                    "todos": [
+                        {"content": "Read code", "status": "completed"},
+                        {"content": "Edit code", "status": "in_progress"},
+                        {"content": "Run tests", "status": "pending"}
+                    ]
+                }
+            }]
+        }
+    });
+    let result = json!({
+        "type": "result",
+        "subtype": "success",
+        "usage": {
+            "input_tokens": 100,
+            "cache_creation_input_tokens": 500,
+            "cache_read_input_tokens": 2000,
+            "output_tokens": 50,
+            "iterations": [
+                {"input_tokens": 2, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 900}
+            ]
+        },
+        "modelUsage": {
+            "claude-haiku": {"contextWindow": 200_000},
+            "other-subagent": {"contextWindow": 100_000}
+        }
+    });
+    let mut events = Vec::new();
+    for m in [init, todo, result] {
+        events.extend(read(&mut claude, m).0);
+    }
+    assert!(events.contains(&Event::Plan(Plan {
+        explanation: None,
+        steps: vec![
+            Step {
+                description: "Read code".into(),
+                status: StepStatus::Done,
+            },
+            Step {
+                description: "Edit code".into(),
+                status: StepStatus::InProgress,
+            },
+            Step {
+                description: "Run tests".into(),
+                status: StepStatus::Pending,
+            },
+        ],
+    })));
+    assert!(events.contains(&Event::Context(Context {
+        used: 1002,
+        size: 200_000,
+    })));
+
+    // Codex: turn/plan/updated -> Plan, thread/tokenUsage/updated -> Context.
+    let mut codex = chat(Cli::Codex);
+    codex.opening();
+    let plan_msg = json!({
+        "method": "turn/plan/updated",
+        "params": {
+            "explanation": "Finishing up",
+            "plan": [
+                {"step": "Compile", "status": "completed"},
+                {"step": "Verify", "status": "inProgress"}
+            ]
+        }
+    });
+    let usage_msg = json!({
+        "method": "thread/tokenUsage/updated",
+        "params": {
+            "tokenUsage": {
+                "modelContextWindow": 258_400,
+                "last": {"inputTokens": 9_341},
+                "total": {"inputTokens": 18_566, "cachedInputTokens": 9_088, "outputTokens": 110}
+            }
+        }
+    });
+    let mut events = read(&mut codex, plan_msg).0;
+    events.extend(read(&mut codex, usage_msg).0);
+    assert!(events.contains(&Event::Plan(Plan {
+        explanation: Some("Finishing up".into()),
+        steps: vec![
+            Step {
+                description: "Compile".into(),
+                status: StepStatus::Done,
+            },
+            Step {
+                description: "Verify".into(),
+                status: StepStatus::InProgress,
+            },
+        ],
+    })));
+    assert!(events.contains(&Event::Context(Context {
+        used: 9_341,
+        size: 258_400,
+    })));
+
+    // Antigravity: ACP plan update, update_steps tool call, and usage_update.
+    let mut agy = chat(Cli::Antigravity);
+    open_antigravity(&mut agy);
+    let update = |u: Value| json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": u}});
+    let acp_plan = update(json!({
+        "sessionUpdate": "plan",
+        "entries": [
+            {"content": "Step A", "status": "completed"},
+            {"content": "Step B", "status": "skipped"},
+            {"content": "Step C", "status": "failed"}
+        ]
+    }));
+    let steps_tool = update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "u1",
+        "name": "update_steps",
+        "rawInput": {
+            "steps": [{"title": "Ship", "status": "in_progress"}]
+        }
+    }));
+    let ctx_msg = update(json!({
+        "sessionUpdate": "usage_update",
+        "used": 12_345,
+        "size": 1_048_576
+    }));
+    let mut events = Vec::new();
+    for m in [acp_plan, steps_tool, ctx_msg] {
+        events.extend(read(&mut agy, m).0);
+    }
+    assert!(events.contains(&Event::Plan(Plan {
+        explanation: None,
+        steps: vec![
+            Step {
+                description: "Step A".into(),
+                status: StepStatus::Done,
+            },
+            Step {
+                description: "Step B".into(),
+                status: StepStatus::Skipped,
+            },
+            Step {
+                description: "Step C".into(),
+                status: StepStatus::Failed,
+            },
+        ],
+    })));
+    assert!(events.contains(&Event::Plan(Plan {
+        explanation: None,
+        steps: vec![Step {
+            description: "Ship".into(),
+            status: StepStatus::InProgress,
+        }],
+    })));
+    assert!(events.contains(&Event::Context(Context {
+        used: 12_345,
+        size: 1_048_576,
+    })));
+}
+
+/// Agent questions normalize into `Event::Question` across all three CLIs,
+/// accept replies or declines exactly once, and auto-decline in one-shot mode.
+#[test]
+fn questions_normalize_reply_decline_and_auto_decline_in_one_shot() {
+    // Claude Code: AskUserQuestion.
+    let mut claude = chat(Cli::ClaudeCode);
+    let ask = |id: &str| {
+        json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "AskUserQuestion",
+                "input": {
+                    "questions": [{
+                        "question": "Which target?",
+                        "header": "Target",
+                        "multiSelect": true,
+                        "options": [
+                            {"label": "Linux", "description": "ELF"},
+                            {"label": "macOS", "description": "Mach-O"}
+                        ]
+                    }]
+                }
+            }
+        })
+    };
+    let (events, replies) = read(&mut claude, ask("q1"));
+    assert!(replies.is_empty());
+    assert_eq!(
+        events,
+        [Event::Question {
+            id: "q1".into(),
+            questions: vec![Question {
+                id: "Which target?".into(),
+                header: Some("Target".into()),
+                prompt: "Which target?".into(),
+                options: vec![
+                    QuestionOption {
+                        label: "Linux".into(),
+                        description: Some("ELF".into()),
+                    },
+                    QuestionOption {
+                        label: "macOS".into(),
+                        description: Some("Mach-O".into()),
+                    },
+                ],
+                multi_select: true,
+                secret: false,
+            }],
+        }]
+    );
+    let answers = BTreeMap::from([("Which target?".into(), vec!["Linux".into(), "macOS".into()])]);
+    let reply = messages(&claude.reply("q1", Some(&answers)));
+    assert_eq!(reply[0]["response"]["response"]["behavior"], json!("allow"));
+    assert_eq!(
+        reply[0]["response"]["response"]["updatedInput"]["answers"]["Which target?"],
+        json!("Linux, macOS")
+    );
+    // Second reply to the same id is ignored.
+    assert!(claude.reply("q1", Some(&answers)).is_empty());
+
+    // Declining sends deny; one-shot auto-declines without emitting Event::Question.
+    read(&mut claude, ask("q2"));
+    let declined = messages(&claude.reply("q2", None));
+    assert_eq!(
+        declined[0]["response"]["response"]["behavior"],
+        json!("deny")
+    );
+    let mut claude_oneshot = Session::new(
+        Cli::ClaudeCode,
+        Mode::OneShot,
+        &Conversation::default(),
+        Path::new(FOLDER),
+    );
+    let (events, replies) = read(&mut claude_oneshot, ask("q3"));
+    assert!(events.is_empty());
+    assert_eq!(
+        replies[0]["response"]["response"]["behavior"],
+        json!("deny")
+    );
+
+    // Codex: item/tool/requestUserInput.
+    let mut codex = chat(Cli::Codex);
+    codex.opening();
+    let codex_ask = |id: u64| {
+        json!({
+            "id": id,
+            "method": "item/tool/requestUserInput",
+            "params": {
+                "threadId": "t",
+                "turnId": "u",
+                "itemId": "i",
+                "isBlocking": true,
+                "questions": [{
+                    "id": "token",
+                    "header": "Auth",
+                    "question": "Enter token",
+                    "isSecret": true,
+                    "options": [{"label": "Skip", "description": "Continue without"}]
+                }]
+            }
+        })
+    };
+    let (events, replies) = read(&mut codex, codex_ask(10));
+    assert!(replies.is_empty());
+    assert_eq!(
+        events,
+        [Event::Question {
+            id: "10".into(),
+            questions: vec![Question {
+                id: "token".into(),
+                header: Some("Auth".into()),
+                prompt: "Enter token".into(),
+                options: vec![QuestionOption {
+                    label: "Skip".into(),
+                    description: Some("Continue without".into()),
+                }],
+                multi_select: false,
+                secret: true,
+            }],
+        }]
+    );
+    let answers = BTreeMap::from([("token".into(), vec!["Skip".into()])]);
+    assert_eq!(
+        messages(&codex.reply("10", Some(&answers))),
+        [json!({"id": 10, "result": {"answers": {"token": {"answers": ["Skip"]}}}})]
+    );
+    assert!(codex.reply("10", Some(&answers)).is_empty());
+
+    let mut codex_oneshot = Session::new(
+        Cli::Codex,
+        Mode::OneShot,
+        &Conversation::default(),
+        Path::new(FOLDER),
+    );
+    let (events, replies) = read(&mut codex_oneshot, codex_ask(11));
+    assert!(events.is_empty());
+    assert_eq!(replies, [json!({"id": 11, "result": {"answers": {}}})]);
+
+    // Antigravity: session/ask_question and elicitation/create.
+    let mut agy = chat(Cli::Antigravity);
+    open_antigravity(&mut agy);
+    let agy_ask = json!({
+        "jsonrpc": "2.0",
+        "id": 20,
+        "method": "session/ask_question",
+        "params": {
+            "questions": [{
+                "question": "Proceed?",
+                "options": ["Yes", "No"],
+                "is_multi_select": false
+            }]
+        }
+    });
+    let (events, replies) = read(&mut agy, agy_ask);
+    assert!(replies.is_empty());
+    assert_eq!(
+        events,
+        [Event::Question {
+            id: "20".into(),
+            questions: vec![Question {
+                id: "Proceed?".into(),
+                header: None,
+                prompt: "Proceed?".into(),
+                options: vec![
+                    QuestionOption {
+                        label: "Yes".into(),
+                        description: None,
+                    },
+                    QuestionOption {
+                        label: "No".into(),
+                        description: None,
+                    },
+                ],
+                multi_select: false,
+                secret: false,
+            }],
+        }]
+    );
+    let answers = BTreeMap::from([("Proceed?".into(), vec!["Yes".into()])]);
+    assert_eq!(
+        messages(&agy.reply("20", Some(&answers))),
+        [json!({"jsonrpc": "2.0", "id": 20, "result": {"answers": {"Proceed?": ["Yes"]}}})]
+    );
+
+    let elicit = json!({
+        "jsonrpc": "2.0",
+        "id": 21,
+        "method": "elicitation/create",
+        "params": {"message": "Provide API host"}
+    });
+    let (events, _) = read(&mut agy, elicit);
+    assert_eq!(
+        events,
+        [Event::Question {
+            id: "21".into(),
+            questions: vec![Question {
+                id: "response".into(),
+                header: None,
+                prompt: "Provide API host".into(),
+                options: Vec::new(),
+                multi_select: false,
+                secret: false,
+            }],
+        }]
+    );
+    assert_eq!(
+        messages(&agy.reply("21", None)),
+        [json!({"jsonrpc": "2.0", "id": 21, "result": {"action": "decline"}})]
+    );
 }

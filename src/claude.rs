@@ -1,7 +1,7 @@
 //! Claude Code: the arguments of its print mode, the JSON lines it reads
 //! and writes there, and the actions its tools stand for.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
-    Action, Chat, Conversation, End, Event, Limit, Needs, Operation, Outcome, Setup, Usage,
+    Action, Chat, Context, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Plan,
+    Question, QuestionOption, Setup, Step, Stream, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -48,6 +49,9 @@ fn arguments(conversation: &Conversation) -> Vec<String> {
         "--permission-prompt-tool=stdio",
     ];
     let mut arguments: Vec<String> = arguments.into_iter().map(String::from).collect();
+    if conversation.stream != Stream::Blocks {
+        arguments.push("--include-partial-messages".to_owned());
+    }
     arguments.extend(options(conversation));
     arguments
 }
@@ -104,12 +108,17 @@ struct Streaming {
     /// The input of each request for a permission that waits for its
     /// answer, by its id: allowing it gives that input back.
     asked: HashMap<String, Value>,
+    /// The input of each `AskUserQuestion` request waiting for a reply, by id.
+    questions: HashMap<String, Value>,
     /// How many messages were sent whose turn has not ended.
     working: u32,
     /// Whether the turn that runs was interrupted.
     interrupted: bool,
     /// How many interrupts were sent: each request needs an id of its own.
     interrupts: u64,
+    /// The primary model reported by init or assistant messages, used to pick
+    /// the right `modelUsage` entry for context window reporting.
+    model: Option<String>,
 }
 
 impl Chat for Streaming {
@@ -131,6 +140,33 @@ impl Chat for Streaming {
             json!({"behavior": "allow", "updatedInput": input})
         } else {
             json!({"behavior": "deny", "message": "This action was denied."})
+        };
+        vec![json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": request, "response": response},
+        })]
+    }
+
+    fn reply(
+        &mut self,
+        request: &str,
+        answers: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> Vec<Value> {
+        let Some(mut input) = self.questions.remove(request) else {
+            return Vec::new();
+        };
+        let response = match answers {
+            Some(answers) => {
+                let mapped: serde_json::Map<String, Value> = answers
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Value::String(v.join(", "))))
+                    .collect();
+                if let Some(obj) = input.as_object_mut() {
+                    obj.insert("answers".to_owned(), Value::Object(mapped));
+                }
+                json!({"behavior": "allow", "updatedInput": input})
+            }
+            None => json!({"behavior": "deny", "message": "The user declined to answer."}),
         };
         vec![json!({
             "type": "control_response",
@@ -163,6 +199,14 @@ impl Chat for Streaming {
                 let request = &message["request"];
                 if text(request, "subtype") == "can_use_tool" {
                     let (tool, input) = (text(request, "tool_name"), &request["input"]);
+                    if tool == "AskUserQuestion" {
+                        self.questions.insert(id.to_owned(), input.clone());
+                        events.push(Event::Question {
+                            id: id.to_owned(),
+                            questions: questions_from_input(input),
+                        });
+                        return;
+                    }
                     self.asked.insert(id.to_owned(), input.clone());
                     match action(tool, input) {
                         Some(action) => events.push(Event::Permission {
@@ -187,14 +231,16 @@ impl Chat for Streaming {
             // The program no longer waits for this answer.
             "control_cancel_request" => {
                 self.asked.remove(id);
+                self.questions.remove(id);
                 events.push(Event::Other(message.clone()));
             }
             kind => {
-                hear(message, self.interrupted, events);
+                hear(message, self.interrupted, &mut self.model, events);
                 if kind == "result" {
                     self.working = self.working.saturating_sub(1);
                     self.interrupted = false;
                     self.asked.clear();
+                    self.questions.clear();
                 }
             }
         }
@@ -203,7 +249,7 @@ impl Chat for Streaming {
 
 /// Reads one message of the program's output. `interrupted` says whether
 /// the caller interrupted the turn it belongs to.
-fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
+fn hear(message: &Value, interrupted: bool, model: &mut Option<String>, events: &mut Vec<Event>) {
     let blocks = || {
         message["message"]["content"]
             .as_array()
@@ -212,9 +258,38 @@ fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
     };
     match text(message, "type") {
         "system" if text(message, "subtype") == "init" => {
+            let m = text(message, "model");
+            if !m.is_empty() {
+                *model = Some(m.to_owned());
+            }
             events.push(Event::Conversation(text(message, "session_id").to_owned()));
         }
+        "stream_event" => {
+            let event = &message["event"];
+            if text(event, "type") == "content_block_delta" {
+                let delta = &event["delta"];
+                match text(delta, "type") {
+                    "text_delta" => {
+                        let piece = text(delta, "text");
+                        if !piece.is_empty() {
+                            events.push(Event::TextDelta(piece.to_owned()));
+                        }
+                    }
+                    "thinking_delta" => {
+                        let piece = text(delta, "thinking");
+                        if !piece.is_empty() {
+                            events.push(Event::ThinkingDelta(piece.to_owned()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         "assistant" => {
+            let m = text(&message["message"], "model");
+            if !m.is_empty() {
+                *model = Some(m.to_owned());
+            }
             for block in blocks() {
                 match text(block, "type") {
                     "text" => events.push(Event::Text(text(block, "text").to_owned())),
@@ -222,11 +297,24 @@ fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
                     "thinking" if !text(block, "thinking").is_empty() => {
                         events.push(Event::Thinking(text(block, "thinking").to_owned()));
                     }
-                    "tool_use" => events.push(Event::ToolCall {
-                        id: text(block, "id").to_owned(),
-                        name: text(block, "name").to_owned(),
-                        input: block["input"].clone(),
-                    }),
+                    "tool_use" => {
+                        let name = text(block, "name");
+                        let input = &block["input"];
+                        let action =
+                            action(name, input).unwrap_or_else(|| Action::Other(name.to_owned()));
+                        events.push(Event::ToolCall {
+                            id: text(block, "id").to_owned(),
+                            action,
+                            name: name.to_owned(),
+                            input: input.clone(),
+                            diffs: diffs(name, input),
+                        });
+                        if name == "TodoWrite"
+                            && let Some(plan) = plan_from_todos(input)
+                        {
+                            events.push(Event::Plan(plan));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -242,6 +330,9 @@ fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
         }
         "result" => {
             events.push(Event::Usage(usage(message)));
+            if let Some(ctx) = context(message, model.as_deref()) {
+                events.push(Event::Context(ctx));
+            }
             let failed = message["is_error"].as_bool().unwrap_or(false)
                 || text(message, "subtype") != "success";
             events.push(Event::Ended(match (failed, interrupted) {
@@ -258,6 +349,131 @@ fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
             }));
         }
         _ => events.push(Event::Other(message.clone())),
+    }
+}
+
+/// Questions built from Claude Code's `AskUserQuestion` tool input.
+fn questions_from_input(input: &Value) -> Vec<Question> {
+    input["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|q| {
+            let prompt = text(q, "question").to_owned();
+            let id = match text(q, "id") {
+                "" => prompt.clone(),
+                id => id.to_owned(),
+            };
+            let header = q["header"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let options = q["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|opt| QuestionOption {
+                    label: text(opt, "label").to_owned(),
+                    description: opt["description"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                })
+                .collect();
+            Question {
+                id,
+                header,
+                prompt,
+                options,
+                multi_select: q["multiSelect"].as_bool().unwrap_or(false),
+                secret: false,
+            }
+        })
+        .collect()
+}
+
+/// A plan built from Claude Code's `TodoWrite` tool input.
+fn plan_from_todos(input: &Value) -> Option<Plan> {
+    let todos = input["todos"].as_array()?;
+    let steps = todos
+        .iter()
+        .map(|todo| Step {
+            description: text(todo, "content").to_owned(),
+            status: step_status(text(todo, "status")),
+        })
+        .collect();
+    Some(Plan {
+        explanation: None,
+        steps,
+    })
+}
+
+/// Context window occupancy from a Claude Code `result` message.
+fn context(result: &Value, model: Option<&str>) -> Option<Context> {
+    let models = result["modelUsage"].as_object()?;
+    let size = model
+        .and_then(|name| models.get(name))
+        .and_then(|entry| entry["contextWindow"].as_u64())
+        .filter(|&size| size > 0)
+        .or_else(|| {
+            models
+                .values()
+                .filter_map(|entry| entry["contextWindow"].as_u64())
+                .find(|&size| size > 0)
+        })?;
+    let sum = |counts: &Value| {
+        let count = |field: &str| counts[field].as_u64().unwrap_or(0);
+        count("input_tokens")
+            + count("cache_creation_input_tokens")
+            + count("cache_read_input_tokens")
+    };
+    let last = result["usage"]["iterations"]
+        .as_array()
+        .and_then(|list| list.last());
+    let used = match last {
+        Some(iteration) => sum(iteration),
+        None => {
+            let fallback = sum(&result["usage"]);
+            if fallback == 0 {
+                return None;
+            }
+            fallback
+        }
+    };
+    Some(Context { used, size })
+}
+
+/// File edits carried by a Claude Code tool call, if any.
+fn diffs(tool: &str, input: &Value) -> Vec<Diff> {
+    let path = text(input, "file_path");
+    if path.is_empty() {
+        return Vec::new();
+    }
+    match tool {
+        "Edit" => vec![Diff {
+            path: PathBuf::from(path),
+            old: input["old_string"].as_str().map(str::to_owned),
+            new: input["new_string"].as_str().map(str::to_owned),
+            patch: None,
+        }],
+        "MultiEdit" => input["edits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|edit| Diff {
+                path: PathBuf::from(path),
+                old: edit["old_string"].as_str().map(str::to_owned),
+                new: edit["new_string"].as_str().map(str::to_owned),
+                patch: None,
+            })
+            .collect(),
+        "Write" => vec![Diff {
+            path: PathBuf::from(path),
+            old: None,
+            new: input["content"].as_str().map(str::to_owned),
+            patch: None,
+        }],
+        _ => Vec::new(),
     }
 }
 

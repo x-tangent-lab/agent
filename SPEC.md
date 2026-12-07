@@ -61,7 +61,7 @@ How stable each interface is:
 
 ### What a conversation is opened with
 
-A conversation takes place in the folder where its program starts. It is opened with six things, and all can be left out.
+A conversation takes place in the folder where its program starts. It is opened with seven things, and all can be left out.
 
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|
@@ -69,6 +69,7 @@ A conversation takes place in the folder where its program starts. It is opened 
 | `instructions`: added to the ones that the CLI gives the agent | `--append-system-prompt=<text>` | `developerInstructions` of the request that opens the thread | `_meta.antigravity.systemPrompt.append` of the request that opens the session |
 | `model`: under the name the CLI knows it by | `--model=<name>` | `model` of the request that opens the thread | The option `model` of the session |
 | `effort`: how hard the model thinks, under the name the CLI knows the level by | `--effort=<level>` | `config.model_reasoning_effort` of the request that opens the thread | The option `thought_level` of the session |
+| `stream`: `blocks` (default), `deltas`, or `both` | Adds `--include-partial-messages` when `deltas` or `both` | Reads delta notifications alongside completed items | Emits chunk deltas while buffering complete blocks |
 
 - Without `resume`, the conversation is new.
 - Without `model` or `effort`, the choice is the CLI's.
@@ -104,7 +105,7 @@ A conversation takes place in the folder where its program starts. It is opened 
   - In a one-shot run an interrupt is nothing: a one-shot run stops when the caller ends its program.
 - It reads the bytes that the program wrote, cut anywhere. A line whose end has not come is kept for the next read. An empty line is skipped. A line that is not JSON comes as an `other` event that holds its text.
 - A read gives the events that the bytes stand for, and the bytes to write back to the program, if any.
-- It refuses at once a request of the program that is not for a permission, so that the program never waits for an answer that will not come. The refusal says "This request is not supported." The request also comes as an `other` event.
+- It refuses at once a request of the program that is neither a permission nor a user question, so that the program never waits for an answer that will not come. The refusal says "This request is not supported." The request also comes as an `other` event.
 - It tells the caller of a one-shot run when to close the program's input: once the turn has ended. The program then ends by itself. It is not before, since the program reads the answers to its requests there.
 - It never tells the caller of a chat to close the input. The caller ends a chat when it wants, by closing the program's input.
 - It says whether a chat has work that is not over: a message that it holds, or a turn that has not ended. A program whose input is closed meanwhile may drop that work.
@@ -114,12 +115,17 @@ A conversation takes place in the folder where its program starts. It is opened 
 What a program says comes as events that all CLIs share. In the command each is one line of JSON, under the name given here.
 
 - `conversation` is the id of the conversation, to resume it with. It comes once, and again if the id changes. An empty id is not given.
-- `text` is text the agent wrote.
-- `thinking` is reasoning the agent shows.
-- `tool-call` says that the agent starts to use a tool. It holds an `id`, and the `name` and the `input` of the tool as its CLI names them.
+- `text` is a complete block of text the agent wrote (omitted when `stream` is `deltas`).
+- `text-delta` is an incremental chunk of text the agent is writing (omitted when `stream` is `blocks`).
+- `thinking` is a complete block of reasoning the agent shows (omitted when `stream` is `deltas`).
+- `thinking-delta` is an incremental chunk of reasoning the agent is showing (omitted when `stream` is `blocks`).
+- `tool-call` says that the agent starts to use a tool. It holds an `id`, a unified `action` in shared terms across all CLIs, the `name` and `input` of the tool as its CLI names them, and any structured file `diffs` (`path`, optional `old`, `new`, or unified `patch`).
 - `tool-result` says that the use of a tool ended. It holds the `id` of its call, which came before, its `output` as text, and whether it `failed`.
 - `permission` says that the agent asks whether it may do something that the rules ask for, and waits. It holds an `id`, the `action` in the terms that all CLIs share, and the `tool` and its `input` as the CLI names them, to show.
+- `question` says that the agent asks the caller one or more structured questions and waits for `Session::reply` (or `Request::Reply`) with that `id`. Each question holds its `id`, optional `header`, `prompt`, selectable `options`, `multi_select`, and `secret`. In a one-shot run, or after the speaker leaves, questions are declined automatically.
 - `usage` is the tokens that the conversation used so far.
+- `context` is the current occupancy of the model's context window: `used` tokens out of `size` total tokens.
+- `plan` is the agent's current plan or checklist of steps, with optional `explanation` and each step's `description` and `status` (`pending`, `in-progress`, `done`, `skipped`, `failed`).
 - `ended` says that the turn is over: `done`, `interrupted`, or `failed` with the reason.
 - `other` is a message that has no meaning in these terms, as the program wrote it.
 
@@ -128,17 +134,20 @@ Where each event comes from:
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|
 | `conversation` | The `session_id` of its `init` message | The id of the thread, in the answer that opens it | The id of the session, in the answer that opens it |
-| `text` | Each block of text of a message of the agent | The text of an `agentMessage` item, once it is complete | The pieces of `agent_message_chunk`, joined |
-| `thinking` | Each block of thinking that has reasoning to show. A block may hold a signature and none. | A `reasoning` item, once it is complete: the parts of its summary with an empty line between them, or its text. Nothing when it shows none. | The pieces of `agent_thought_chunk`, joined |
-| `tool-call` | Each `tool_use` block | An item of type `commandExecution`, `fileChange` or `mcpToolCall` when it starts, or when it is complete if Codex did not say that it started. The name is the type, and the input is the item. | The first `tool_call` or `tool_call_update` of a tool use. The name is its `name`, or else its `kind`, or else its `title`. The input is its `rawInput`, or else its `args`. |
-| `tool-result` | Each `tool_result` block. The output is its text, or the texts of its blocks, one per line. It failed when the block says it is an error. | Such an item once it is complete. The output is what the command wrote, or else the message of the error, or else the result as JSON. It failed when its status is not `completed` or its exit code is not 0. | An update of a tool use whose status is `completed` or `failed`. The output is the texts it shows, one per line, or else the output it kept. It failed when the status is `failed`. |
-| `permission` | A request to use a tool. The id is the one of the request, the tool is the name of the tool, and the input is the one of the tool. | A request for an approval. The id is the one of the request, as text. The tool is `commandExecution`, `fileChange`, `permissions` or `mcpToolCall`, and the input is what the request holds. | `session/request_permission`. The id is the one of the request, as text. The tool and the input are named as for a tool call. |
-| `usage` then `ended` | Its `result` message gives both, in this order | `thread/tokenUsage/updated` gives a count each time it comes. `turn/completed` ends the turn. | The answer to the prompt gives the count, when it has one, then the end |
+| `text` / `text-delta` | `text` blocks of `assistant` messages; `stream_event` `text_delta` chunks when `--include-partial-messages` is enabled | Completed `agentMessage` items; `item/agentMessage/delta` notifications | Joined `agent_message_chunk` pieces on block boundaries; each non-empty `agent_message_chunk` as a delta |
+| `thinking` / `thinking-delta` | Non-empty `thinking` blocks; `stream_event` `thinking_delta` chunks | Completed `reasoning` items; `item/reasoning/summaryTextDelta` and `item/reasoning/textDelta` notifications | Joined `agent_thought_chunk` pieces on block boundaries; each non-empty `agent_thought_chunk` as a delta |
+| `tool-call` | Each `tool_use` block, with unified `action` and `diffs` for `Edit`, `MultiEdit`, and `Write` | An item of type `commandExecution`, `fileChange`, `mcpToolCall`, or `webSearch` when it starts (or completes if not started), with unified `action` and unified-patch `diffs` for `fileChange` | The first `tool_call` or `tool_call_update` of a tool use, with unified `action` and `diffs` from ACP diff blocks or raw edit/write tool inputs |
+| `tool-result` | Each `tool_result` block. The output is its text, or the texts of its blocks, one per line. It failed when the block says it is an error. | Such an item once it is complete. The output is what the command wrote, or else the message of the error, or else the result as JSON. It failed when its status is not `completed` or its exit code is not 0. | An update of a tool use whose status is `completed` or `failed`. The output is the non-empty texts it shows, one per line, or else the output it kept. It failed when the status is `failed`. |
+| `permission` | A `can_use_tool` request (other than `AskUserQuestion`). The id is the one of the request, the tool is the name of the tool, and the input is the one of the tool. | A request for an approval. The id is the one of the request, as text. The tool is `commandExecution`, `fileChange`, `permissions` or `mcpToolCall`, and the input is what the request holds. | `session/request_permission`. The id is the one of the request, as text. The tool and the input are named as for a tool call. |
+| `question` | A `can_use_tool` request for `AskUserQuestion`; replies return `allow` with `updatedInput.answers`, declines return `deny` | `item/tool/requestUserInput` server request; replies return `{"answers":{...}}` | `session/ask_question`, `session/request_user_input`, or `elicitation/create` JSON-RPC requests |
+| `context` | `result` `modelUsage.<model>.contextWindow` (`size`) and last `usage.iterations` input+cache token sum (`used`) | `thread/tokenUsage/updated` `modelContextWindow` (`size`) and `last.inputTokens` (`used`) | `session/update` `usage_update` (`used` and `size`) |
+| `plan` | `TodoWrite` tool call `todos` | `turn/plan/updated` notification | ACP `plan` update or `update_steps` tool call |
+| `usage` then `ended` | Its `result` message gives `usage`, `context` (when present), and `ended` | `thread/tokenUsage/updated` gives `usage` and `context`. `turn/completed` ends the turn. | The answer to the prompt gives `usage`, when it has one, then `ended` |
 | `done` | The result says it succeeded | The status of the turn is `completed` | The reason to stop is `end_turn` |
 | `interrupted` | The result says it did not succeed, and the caller interrupted the turn | The status of the turn is `interrupted` | The reason to stop is `cancelled` |
 | `failed` | Any other result. The reason is its `result`, or else its `subtype`. | Any other status, with the message of the error of the turn. Or a request of the session that Codex refused, with its message. | Any other reason to stop, which is the reason given. Or a request of the session that Antigravity refused, with its message. |
 
-- Antigravity sends what it writes and what it thinks in pieces, and marks no end. Each comes as one event, before whatever the agent does next: thinking after text, text after thinking, a tool call, a request for a permission, or the end of the turn.
+- Antigravity sends what it writes and what it thinks in pieces, and marks no end. Complete blocks are flushed before whatever comes next: thinking after text, text after thinking, a tool call, a context or plan update, a request for a permission or question, or the end of the turn.
 - Codex tells the caller's own message back. It gives no event.
 
 ### The count of tokens
@@ -192,13 +201,13 @@ A request names its action in terms that all CLIs share: to read a file (`read`)
 |---|---|---|---|
 | `read` | `Read` | None: it reads through commands | `read_file`, `view_file` (or kind `read` with a location) |
 | `look` | `Glob`, `Grep`, `LS` | None | `list_dir`, `grep_search`, `find_by_name` (or kind `search` with a location) |
-| `write` | `Edit`, `MultiEdit`, `Write`, `NotebookEdit` | A change of files: each file it changes, and where it moves one | `write_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content` (or kind `edit`, `delete`, `move` with locations) |
+| `write` | `Edit`, `MultiEdit`, `Write`, `NotebookEdit` | A change of files: each file it changes, and where it moves one | `write_file`, `write_to_file`, `edit_file`, `replace_file_content`, `multi_replace_file_content` (or kind `edit`, `delete`, `move` with locations) |
 | `command` | `Bash` | A command to run | `run_command` (or kind `execute`) |
 | `fetch` | `WebFetch` | None: it fetches through commands | `read_url`, `read_url_content` (or kind `fetch`) |
 | `search` | `WebSearch` | None: it never asks before a search | `search_web` |
 | `mcp` | A tool named `mcp__<server>__<tool>` | A tool of an MCP server, which Codex asks for as the server would ask its user. The tool is the one of that server whose use has started. | None by its name |
 | `other` | Any other tool, by its name | Input for a program that a command started, as `writeStdin`. Permissions that the agent asks for, as `permissions`. | Any other tool or kind, or a `read`, `search` or change with no location |
-| Allowed by the session itself | `ToolSearch`, `TodoWrite`, `EnterPlanMode`, `ExitPlanMode`, `Skill`, `Agent`, `TaskStop` | None | `list_permissions`, `invoke_subagent`, `manage_subagents`, `send_message`, or kind `think` |
+| Allowed by the session itself | `ToolSearch`, `TodoWrite`, `EnterPlanMode`, `ExitPlanMode`, `Skill`, `Agent`, `TaskStop` | None | `list_permissions`, `update_steps`, `invoke_subagent`, `manage_subagents`, `send_message`, or kind `think` |
 
 - The session allows by itself what a CLI does that acts on nothing outside the conversation: loading the description of a tool, keeping a list of what to do, planning, reading the instructions of a skill, seeing what was granted, or starting and stopping a subagent. The actions of a subagent are asked in their turn.
 - Codex gives a command to a shell, as `<shell> -lc '<line>'`. The action is the line that the agent wrote, when the shell is `bash`, `sh` or `zsh`. Any other command is the action as Codex gives it.
@@ -243,12 +252,12 @@ Each CLI is set to ask before everything it does, whatever the permissions. The 
 - The standard error of the program is the caller's own.
 - Once the program has started, the run writes the opening, then the prompt of a one-shot run.
 - A run gives the caller a speaker and the events. The events come in the order the program said them, and none comes once the run is over. The run goes on whether its events are taken or not.
-- Through the speaker the caller of a chat asks for a message, the answer to a request for a permission, or an interrupt. Each is written to the program in the order it was asked, when the program can take it. Asking does not wait for that.
+- Through the speaker the caller of a chat asks for a message, the answer to a request for a permission, a reply to a question, or an interrupt. Each is written to the program in the order it was asked, when the program can take it. Asking does not wait for that.
 - A one-shot run takes nothing after its prompt: what is asked of it through the speaker is lost.
 - Neither side waits for the other. A program that writes before it reads, or that never reads, holds nothing up. When the program reads no more, what was still to be written is dropped.
 - A one-shot run closes the program's input once the turn has ended and all is written. The program then ends by itself.
 - A chat ends when the caller lets go of the speaker, and cuts nothing short. The turns that were asked for run to their end first, whatever the program does when its input ends. Then the program's input is closed, and the program ends by itself.
-- Once the caller has let go of the speaker, what the agent asks for is denied, since nobody is left to answer: a request that waited then, and one that comes after (which is denied at once without emitting an unanswerable `permission` event).
+- Once the caller has let go of the speaker, what the agent asks for is denied (permissions) or declined (questions), since nobody is left to answer: requests that waited then, and any that arrive after (which are handled at once without emitting unanswerable events).
 - A run leaves nothing behind. The program runs in a process group of its own, and what it started and left there is killed in three cases: when the program has ended, when the caller lets go of the run, and when the caller itself is gone, however that happened.
 - Letting go of the run kills the program and what is in its group at once, and returns once that is done.
 - A shell, `/bin/sh`, ends the group when the caller is gone. It waits on a pipe of the caller: the end of the pipe tells it that the caller is gone. It is in a group of its own, so that a key that interrupts the caller in a terminal does not take it too.
@@ -587,6 +596,7 @@ The files of the tests are under "Tests".
 - **A repository of its own, and no `test-support`.** On 5 December 2026 the owner wrote of the libraries: "I'm thinking about moving the libraries to their own individual repo, to make sure they are developped independently, with their initial spec." On 6 December 2026 the owner was asked whether to move this one, keeping the three tests that used `test-support` and dropping the test of the README, and answered: "yes, and no dependency on test-support". `test-support` is a crate of the repository that this crate came from. Three tests used it to tell whether a program that a test started still runs: what they need of it is now `tests/ticks/mod.rs`. The fourth typed the commands that the README shows, with the stand-in, and compared what they print: it is removed, and nothing takes its place.
 - **No public generic ACP target.** On 6 December 2026 the owner decided to remove generic `Cli::Acp` compatibility ("let's remove our compatibility to ACP (we should only look at ACP in term of what we are missing)"). ACP remains strictly internal to Antigravity's `agy acp` transport, and serves as a reference for capabilities to unify across Claude Code, Codex and Antigravity.
 - **Cross-platform standard on `clic` v1, with versioned JSONL schema in the long-term plan.** On 6 December 2026 the owner decided to evolve the crate into a cross-platform standard built on `clic` v1.0.0, keeping the CLI JSONL protocol unversioned for now while the API matures, and keeping a versioned wire contract + generated JSON Schema for non-Rust tools in the long-term plan.
+- **Unified rich events and selectable streaming.** On 6 December 2026 the owner approved delivering both incremental streaming deltas and complete blocks (`Stream::{Blocks, Deltas, Both}`), attaching unified `Action` and structured `Diff`s to `Event::ToolCall`, and normalizing context window usage (`Event::Context`), plan updates (`Event::Plan`), and user questions (`Event::Question` + `Session::reply` / `Request::Reply`) across all three CLIs.
 
 ## Long-term plan
 
@@ -612,4 +622,3 @@ Not confirmed by the owner:
 
 - **Whether a sign-in through the library succeeds with each real program.** On 27 November 2026 none had been run to its end. One sign-in for each CLI, done by the owner, would settle it.
 - **Whether `claude auth login` needs a terminal.** Its documents contradict each other. The library starts it without one.
-- **The names of tool calls.** Since 27 November 2026 their shape waits for the owner's approval. Today a tool call holds the name and the input that its CLI gives, and only a request for a permission names its action in shared terms.

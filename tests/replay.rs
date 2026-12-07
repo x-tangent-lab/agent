@@ -10,7 +10,7 @@ use std::path::Path;
 
 use agent::{
     Cli, Conversation, Covers, Decision, End, Event, Mode, Permissions, Rule, Ruling, Session,
-    Usage,
+    Stream,
 };
 
 /// The folder that the recordings name, in place of the one of each check.
@@ -42,7 +42,7 @@ fn conversation(resume: Option<&str>, model: &str, mode: Mode) -> Conversation {
             rules,
             search: false,
         },
-        used: Usage::default(),
+        ..Conversation::default()
     }
 }
 
@@ -137,6 +137,8 @@ fn kinds(events: &[Event]) -> String {
         Event::ToolResult { .. } => Some("ToolResult"),
         Event::Permission { .. } => Some("Permission"),
         Event::Usage(_) => Some("Usage"),
+        Event::Context(_) => Some("Context"),
+        Event::Plan(_) => Some("Plan"),
         Event::Ended(End::Done) => Some("Done"),
         Event::Ended(End::Interrupted) => Some("Interrupted"),
         Event::Ended(End::Failed(_)) => Some("Failed"),
@@ -154,8 +156,8 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::OneShot,
         "claude-one-shot",
         [
-            "Conversation ToolCall ToolResult Text Usage Done",
-            "Conversation Text Usage Done",
+            "Conversation ToolCall ToolResult Text Usage Context Done",
+            "Conversation Text Usage Context Done",
         ],
     ),
     (
@@ -164,10 +166,10 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::Chat,
         "claude-chat",
         [
-            "Conversation ToolCall Permission ToolResult Text Usage Done \
-             ToolCall Permission ToolResult Text Usage Done \
+            "Conversation ToolCall Permission ToolResult Text Usage Context Done \
+             ToolCall Permission ToolResult Text Usage Context Done \
              Text Usage Interrupted",
-            "Conversation Text Usage Done",
+            "Conversation Text Usage Context Done",
         ],
     ),
     (
@@ -176,8 +178,8 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::OneShot,
         "antigravity-one-shot",
         [
-            "Conversation ToolCall ToolResult Text Usage Done",
-            "Conversation Text Usage Done",
+            "Conversation Context Context ToolCall ToolResult Text Context Usage Done",
+            "Conversation Text Context Usage Done",
         ],
     ),
     (
@@ -186,9 +188,9 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::Chat,
         "antigravity-chat",
         [
-            "Conversation ToolCall Permission ToolResult Text Usage Done \
-             ToolCall Permission ToolResult Usage Done Text Usage Interrupted",
-            "Conversation Text Usage Done",
+            "Conversation Context Context ToolCall Permission ToolResult Text Context Usage Done \
+             Context ToolCall Permission ToolResult Usage Done Text Context Usage Interrupted",
+            "Conversation Text Context Usage Done",
         ],
     ),
     (
@@ -197,8 +199,8 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::OneShot,
         "codex-one-shot",
         [
-            "Conversation Text ToolCall ToolResult Usage Text Usage Done",
-            "Conversation Usage Text Usage Done",
+            "Conversation Text ToolCall ToolResult Usage Context Text Usage Context Done",
+            "Conversation Usage Context Text Usage Context Done",
         ],
     ),
     (
@@ -207,11 +209,11 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::Chat,
         "codex-chat",
         [
-            "Conversation Text ToolCall Permission ToolResult Usage Text Usage \
-             Done Text ToolCall Permission ToolResult Usage Text Usage Done \
+            "Conversation Text ToolCall Permission ToolResult Usage Context Text Usage Context \
+             Done Text ToolCall Permission ToolResult Usage Context Text Usage Context Done \
              Interrupted",
             // Codex tells the count of the conversation again when it resumes.
-            "Conversation Usage Text Usage Done",
+            "Conversation Usage Context Text Usage Context Done",
         ],
     ),
 ];
@@ -237,16 +239,88 @@ fn a_recorded_exchange_replays_as_it_went() {
                 .collect();
             assert_eq!(whole.written, expected, "{name}");
             assert_eq!(kinds(&whole.events), events, "{name}");
+            // Every recorded exchange reports non-zero context window size with used <= size.
+            let contexts: Vec<_> = whole
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Context(ctx) => Some(*ctx),
+                    _ => None,
+                })
+                .collect();
+            assert!(!contexts.is_empty(), "{name}: expected context events");
+            for ctx in contexts {
+                assert!(ctx.size > 0 && ctx.used <= ctx.size, "{name}: {ctx:?}");
+            }
             for (at, event) in whole.events.iter().enumerate() {
                 if let Event::ToolResult { id, .. } = event {
                     let call = |event: &Event| matches!(event, Event::ToolCall { id: called, .. } if called == id);
                     assert!(whole.events[..at].iter().any(call), "{name}: {id}");
+                }
+                if let Event::Permission { action, .. } = event {
+                    let matched = whole.events[..at].iter().rev().find_map(|prev| match prev {
+                        Event::ToolCall { action, .. } => Some(action),
+                        _ => None,
+                    });
+                    assert_eq!(
+                        matched,
+                        Some(action),
+                        "{name}: ToolCall action matches Permission"
+                    );
                 }
             }
             for piece in [1, 2, 3, 7, 64, 1000] {
                 let cut = replay(&lines, cli, mode, &conversation, piece, None);
                 assert_eq!(cut.events, whole.events, "{name}, pieces of {piece}");
                 assert_eq!(cut.written, whole.written, "{name}, pieces of {piece}");
+            }
+            // Recordings from streaming CLIs yield the exact same text when
+            // streamed as deltas vs complete blocks.
+            if matches!(cli, Cli::Codex | Cli::Antigravity) {
+                let both_conv = Conversation {
+                    stream: Stream::Both,
+                    ..conversation.clone()
+                };
+                let deltas_conv = Conversation {
+                    stream: Stream::Deltas,
+                    ..conversation.clone()
+                };
+                let both = replay(&lines, cli, mode, &both_conv, usize::MAX, None);
+                let deltas = replay(&lines, cli, mode, &deltas_conv, usize::MAX, None);
+                let joined_deltas: String = both
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        Event::TextDelta(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                let joined_blocks: String = both
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        Event::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(!joined_deltas.is_empty(), "{name}: expected text deltas");
+                assert_eq!(joined_deltas, joined_blocks, "{name}: deltas match blocks");
+                assert!(
+                    deltas
+                        .events
+                        .iter()
+                        .all(|e| !matches!(e, Event::Text(_) | Event::Thinking(_))),
+                    "{name}: deltas-only mode emits no complete text/thinking blocks"
+                );
+                let only_deltas: String = deltas
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        Event::TextDelta(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(only_deltas, joined_deltas, "{name}");
             }
 
             // The resumption goes on with the conversation of this one.

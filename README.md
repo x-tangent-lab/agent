@@ -9,8 +9,8 @@ It works at two levels. A session translates: it turns what the caller wants int
 A session:
 
 - Give the arguments to start a CLI's program with, for a conversation that is new or resumed, with its instructions, its model, its effort and what the agent may do without asking. And the files to write in the program's home folder, for a CLI that reads some of its settings only from there.
-- Turn what the caller wants into the bytes to write to the program: a message, the answer to a request for a permission, an interrupt.
-- Turn the bytes the program writes into events that all CLIs share: the id of the conversation, text, reasoning, a tool call and its result, a request for a permission, the tokens that the conversation used so far, and the end of a turn. Anything else passes through as the program wrote it.
+- Turn what the caller wants into the bytes to write to the program: a message, the answer to a request for a permission, a reply to an agent question, an interrupt.
+- Turn the bytes the program writes into events that all CLIs share: the id of the conversation, text and reasoning (as complete blocks, incremental deltas, or both), a tool call (with its unified action and file diffs) and its result, a request for a permission, a question from the agent, the tokens that the conversation used so far, context window occupancy, plan updates, and the end of a turn. Anything else passes through as the program wrote it.
 - Decide what the agent may do, by rules that mean the same for every CLI. Each CLI is set to ask before everything it does, and the session answers each request: what the rules allow or deny at once, and the rest by asking the caller. A request names its action in terms that all CLIs share.
 - Hold what a program cannot take yet, and give it once it can: a message for a Codex thread or an Antigravity session that is not open, an interrupt for a turn that has not started.
 - Tell the caller of a one-shot run when to close the program's input: once the turn has ended.
@@ -99,7 +99,7 @@ The description holds what the library is given, under the same names:
 - `cwd` is the folder the program starts in, which is where the conversation takes place. Without it, that is the folder of the command. One that has no root starts where it is written, as `program` does.
 - `home` is the home folder of the program, where it keeps its login and where the files that set it to ask are written. Antigravity needs one of its own. One that has no root starts where it is written.
 - `prompt` is the one prompt of a one-shot run. Without it, the run is a chat.
-- `[conversation]` holds `resume`, `instructions`, `model`, `effort`, `permissions` and `used`. All can be left out.
+- `[conversation]` holds `resume`, `instructions`, `model`, `effort`, `stream` (`blocks`, `deltas`, or `both`), `permissions` and `used`. All can be left out.
 - `used` holds the tokens that a conversation which is resumed used before, as the last count of its earlier runs said them: `input`, `cached`, `stored` and `output`. The count goes on from there. Codex counts the whole conversation itself, and is taken at its word.
 - `permissions` is `"everything"`, or a table: `search`, which is `true` when the agent may search the web, and `[conversation.permissions.rules.<name>]`, each rule under a name. A rule has `kind`, which is `read`, `write`, `command`, `fetch` or `mcp`, its target if it wants one, and `decision`, which is `allow`, `ask` or `deny`. The target is `path` for reading and writing, `command` for a command, its first words with spaces between them, `domain` for fetching, and `server` and `tool` for an MCP tool.
 
@@ -108,12 +108,17 @@ It prints each event as one line of JSON:
 | Line | What it says |
 |---|---|
 | `{"conversation":"0b0d"}` | The id of the conversation, to resume it with. |
-| `{"text":"Jupiter."}` | Text the agent wrote. |
-| `{"thinking":"…"}` | Reasoning the agent shows. |
-| `{"tool-call":{"id":"t1","name":"Bash","input":{…}}}` | The agent starts to use a tool. |
+| `{"text":"Jupiter."}` | Complete block of text the agent wrote. |
+| `{"text-delta":"Jup"}` | Incremental chunk of text (when `stream` is `deltas` or `both`). |
+| `{"thinking":"…"}` | Complete block of reasoning the agent shows. |
+| `{"thinking-delta":"…"}` | Incremental chunk of reasoning (when `stream` is `deltas` or `both`). |
+| `{"tool-call":{"id":"t1","action":{"command":"cargo test"},"name":"Bash","input":{…}}}` | The agent starts to use a tool, with its unified `action`, native `name`/`input`, and optional `diffs` for file edits. |
 | `{"tool-result":{"id":"t1","output":"…","failed":false}}` | The use of that tool ended. |
 | `{"permission":{"id":"p1","action":{"command":"rm -r build"},"tool":"Bash","input":{…}}}` | The agent asks whether it may do something, and waits. The action is one of `read`, `look`, `write`, `command`, `fetch`, `mcp` and `other`. |
+| `{"question":{"id":"q1","questions":[{…}]}}` | The agent asks the caller one or more questions and waits for a reply. |
 | `{"usage":{"input":12,"cached":0,"stored":0,"output":3}}` | The tokens that the conversation used so far, from its start: those the model read, of which those it read from a cache and those it wrote to one, and those it wrote. |
+| `{"context":{"used":9341,"size":258400}}` | Current context window occupancy: tokens used out of the model's context size. |
+| `{"plan":{"steps":[{"description":"Run tests","status":"in-progress"}]}}` | The agent's current plan or checklist of steps. |
 | `{"ended":"done"}` | The turn is over. It is `"interrupted"` after an interrupt, and `{"failed":"…"}` with the reason when it failed. |
 | `{"other":…}` | A message that has no meaning in these terms, as the program wrote it. |
 
@@ -123,6 +128,7 @@ In a chat, it reads what to ask of the agent on its input, one line of JSON for 
 |---|---|
 | `{"message":"…"}` | A message for the agent, which starts a turn. |
 | `{"answer":{"request":"p1","decision":"allow"}}` | The answer to the request for a permission that had this id: `allow`, `allow-always`, which allows the same action from now on, or `deny`. |
+| `{"reply":{"request":"q1","answers":{"choice":["Yes"]}}}` | The reply to an agent question with this id (omit `answers` or set `null` to decline). |
 | `"interrupt"` | Stop the turn. |
 
 A line that is not a request is said on the standard error, and the chat goes on. A one-shot run reads nothing.
@@ -352,8 +358,7 @@ fn main() {
             rules: vec![tests],
             search: false,
         },
-        // A new conversation, which has used no token yet.
-        used: Default::default(),
+        ..Conversation::default()
     };
     let folder = Path::new("/work");
 

@@ -129,7 +129,7 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
             rules: vec![reading.clone()],
             search: false,
         },
-        used: Usage::default(),
+        ..Conversation::default()
     };
     let commanding = Rule {
         covers: Covers::Command(None),

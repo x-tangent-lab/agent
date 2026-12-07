@@ -1,7 +1,7 @@
 //! Antigravity: `agy acp`, the files of its home folder that set it to ask,
 //! the JSON-RPC messages of a chat there, and the actions its tools stand for.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::take;
 use std::path::PathBuf;
 
@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
-    Action, Chat, Conversation, End, Event, Limit, Needs, Operation, Outcome, Setup, Usage,
+    Action, Chat, Context, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Plan,
+    Question, QuestionOption, Setup, Step, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -56,6 +57,7 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
         sent: HashMap::from([(INITIALIZE, Sent::Initialize), (OPEN, Sent::Open)]),
         next: OPEN + 1,
         asked: HashMap::new(),
+        questions: HashMap::new(),
         said: String::new(),
         thought: String::new(),
         tools: HashSet::new(),
@@ -121,15 +123,20 @@ fn action(call: &Value) -> Option<Action> {
         "list_dir" | "grep_search" | "find_by_name" => {
             path(&["DirectoryPath", "SearchPath", "SearchDirectory"]).map(Action::Look)
         }
-        "write_file" | "write_to_file" | "replace_file_content" | "multi_replace_file_content" => {
+        "write_file"
+        | "write_to_file"
+        | "edit_file"
+        | "replace_file_content"
+        | "multi_replace_file_content" => {
             path(&["TargetFile", "Path"]).map(|path| Action::Write(vec![path]))
         }
         "run_command" => given(&["CommandLine"]).map(Action::Command),
         "read_url" | "read_url_content" => given(&["Url"]).map(Action::Fetch),
         "search_web" => Some(Action::Search(text(raw, "query").to_owned())),
-        // Seeing what was granted, and subagents, whose own tools ask in
-        // their turn.
-        "list_permissions" | "invoke_subagent" | "manage_subagents" | "send_message" => {
+        // Seeing what was granted, updating the checklist, and subagents,
+        // whose own tools ask in their turn.
+        "list_permissions" | "update_steps" | "invoke_subagent" | "manage_subagents"
+        | "send_message" => {
             return None;
         }
         _ => None,
@@ -240,6 +247,8 @@ struct Sessions {
     /// The program's requests for a permission that wait for an answer, by
     /// the text of their id: the id, and the options to choose from.
     asked: HashMap<String, (Value, Value)>,
+    /// The program's question or elicitation requests waiting for a reply.
+    questions: HashMap<String, (Value, String)>,
     /// What the agent wrote and has not been given as an event yet: it
     /// comes in pieces, and nothing marks the last one.
     said: String,
@@ -355,6 +364,7 @@ impl Sessions {
         self.running = self.running.saturating_sub(1);
         self.flush(events);
         self.asked.clear();
+        self.questions.clear();
     }
 
     /// Reads something the program tells.
@@ -369,23 +379,39 @@ impl Sessions {
                 if !self.thought.is_empty() {
                     self.flush(events);
                 }
-                self.said.push_str(piece);
+                if !piece.is_empty() {
+                    events.push(Event::TextDelta(piece.to_owned()));
+                    self.said.push_str(piece);
+                }
             }
             "agent_thought_chunk" => {
                 if !self.said.is_empty() {
                     self.flush(events);
                 }
-                self.thought.push_str(piece);
+                if !piece.is_empty() {
+                    events.push(Event::ThinkingDelta(piece.to_owned()));
+                    self.thought.push_str(piece);
+                }
             }
             "tool_call" | "tool_call_update" => {
                 self.flush(events);
                 let id = text(update, "toolCallId");
                 if self.tools.insert(id.to_owned()) {
+                    let name = tool(update);
+                    let action = action(update).unwrap_or_else(|| Action::Other(name.to_owned()));
+                    let raw = input(update);
                     events.push(Event::ToolCall {
                         id: id.to_owned(),
-                        name: tool(update).to_owned(),
-                        input: input(update).clone(),
+                        action,
+                        name: name.to_owned(),
+                        input: raw.clone(),
+                        diffs: diffs(update),
                     });
+                    if name == "update_steps"
+                        && let Some(plan) = plan_from_steps(raw)
+                    {
+                        events.push(Event::Plan(plan));
+                    }
                 }
                 let status = text(update, "status");
                 if ["completed", "failed"].contains(&status) {
@@ -397,33 +423,68 @@ impl Sessions {
                     });
                 }
             }
+            "usage_update" => {
+                self.flush(events);
+                if let Some(size) = update["size"].as_u64().filter(|&s| s > 0) {
+                    let used = update["used"].as_u64().unwrap_or(0);
+                    events.push(Event::Context(Context { used, size }));
+                }
+            }
+            "plan" => {
+                self.flush(events);
+                let steps = update["entries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|entry| Step {
+                        description: text(entry, "content").to_owned(),
+                        status: step_status(text(entry, "status")),
+                    })
+                    .collect();
+                events.push(Event::Plan(Plan {
+                    explanation: None,
+                    steps,
+                }));
+            }
             _ => events.push(Event::Other(message.clone())),
         }
     }
 
     /// Reads a request of the program.
     fn hear_request(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>) {
-        let (id, params) = (&message["id"], &message["params"]);
-        if text(message, "method") == "session/request_permission" {
-            self.flush(events);
-            let call = &params["toolCall"];
-            let Some(action) = action(call) else {
-                replies.push(chosen(id, &params["options"], true));
-                return;
-            };
-            let asked = (id.clone(), params["options"].clone());
-            self.asked.insert(id.to_string(), asked);
-            events.push(Event::Permission {
-                id: id.to_string(),
-                action,
-                tool: tool(call).to_owned(),
-                input: input(call).clone(),
-            });
-        } else {
-            // Without an answer, the program would wait for ever.
-            let error = json!({"code": -32601, "message": "This request is not supported."});
-            replies.push(json!({"jsonrpc": "2.0", "id": id, "error": error}));
-            events.push(Event::Other(message.clone()));
+        let (id, method, params) = (&message["id"], text(message, "method"), &message["params"]);
+        match method {
+            "session/request_permission" => {
+                self.flush(events);
+                let call = &params["toolCall"];
+                let Some(action) = action(call) else {
+                    replies.push(chosen(id, &params["options"], true));
+                    return;
+                };
+                let asked = (id.clone(), params["options"].clone());
+                self.asked.insert(id.to_string(), asked);
+                events.push(Event::Permission {
+                    id: id.to_string(),
+                    action,
+                    tool: tool(call).to_owned(),
+                    input: input(call).clone(),
+                });
+            }
+            "session/ask_question" | "session/request_user_input" | "elicitation/create" => {
+                self.flush(events);
+                self.questions
+                    .insert(id.to_string(), (id.clone(), method.to_owned()));
+                events.push(Event::Question {
+                    id: id.to_string(),
+                    questions: questions_from_params(params),
+                });
+            }
+            _ => {
+                // Without an answer, the program would wait for ever.
+                let error = json!({"code": -32601, "message": "This request is not supported."});
+                replies.push(json!({"jsonrpc": "2.0", "id": id, "error": error}));
+                events.push(Event::Other(message.clone()));
+            }
         }
     }
 }
@@ -448,6 +509,28 @@ impl Chat for Sessions {
             Some((id, options)) => vec![chosen(&id, &options, allow)],
             None => Vec::new(),
         }
+    }
+
+    fn reply(
+        &mut self,
+        request: &str,
+        answers: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> Vec<Value> {
+        let Some((id, method)) = self.questions.remove(request) else {
+            return Vec::new();
+        };
+        let result = if method == "elicitation/create" {
+            match answers {
+                Some(answers) => json!({"action": "accept", "content": answers}),
+                None => json!({"action": "decline"}),
+            }
+        } else {
+            match answers {
+                Some(answers) => json!({"answers": answers}),
+                None => json!({"cancelled": true}),
+            }
+        };
+        vec![json!({"jsonrpc": "2.0", "id": id, "result": result})]
     }
 
     fn busy(&self) -> bool {
@@ -513,10 +596,184 @@ fn input(call: &Value) -> &Value {
     }
 }
 
+/// File edits carried by an Antigravity tool call, from ACP diff content or
+/// Antigravity's raw tool input.
+fn diffs(update: &Value) -> Vec<Diff> {
+    let mut found: Vec<Diff> = update["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| text(part, "type") == "diff")
+        .filter_map(|part| {
+            let path = part["path"].as_str().filter(|p| !p.is_empty())?;
+            Some(Diff {
+                path: PathBuf::from(path),
+                old: part["oldText"].as_str().map(str::to_owned),
+                new: part["newText"].as_str().map(str::to_owned),
+                patch: None,
+            })
+        })
+        .collect();
+    if !found.is_empty() {
+        return found;
+    }
+    let raw = input(update);
+    let path = ["TargetFile", "Path"]
+        .into_iter()
+        .map(|field| text(raw, field))
+        .find(|p| !p.is_empty());
+    let Some(path) = path else {
+        return found;
+    };
+    match text(update, "name") {
+        "replace_file_content" => found.push(Diff {
+            path: PathBuf::from(path),
+            old: raw["TargetContent"].as_str().map(str::to_owned),
+            new: raw["ReplacementContent"].as_str().map(str::to_owned),
+            patch: None,
+        }),
+        "multi_replace_file_content" => {
+            for chunk in raw["ReplacementChunks"].as_array().into_iter().flatten() {
+                found.push(Diff {
+                    path: PathBuf::from(path),
+                    old: chunk["TargetContent"].as_str().map(str::to_owned),
+                    new: chunk["ReplacementContent"].as_str().map(str::to_owned),
+                    patch: None,
+                });
+            }
+        }
+        "edit_file" => {
+            if let Some(edits) = raw["Edits"].as_array() {
+                for edit in edits {
+                    found.push(Diff {
+                        path: PathBuf::from(path),
+                        old: edit["Target"].as_str().map(str::to_owned),
+                        new: edit["Replacement"].as_str().map(str::to_owned),
+                        patch: None,
+                    });
+                }
+            } else {
+                found.push(Diff {
+                    path: PathBuf::from(path),
+                    old: raw["Target"].as_str().map(str::to_owned),
+                    new: raw["Replacement"].as_str().map(str::to_owned),
+                    patch: None,
+                });
+            }
+        }
+        "write_file" | "write_to_file" => {
+            let new = raw["CodeContent"]
+                .as_str()
+                .or_else(|| raw["Content"].as_str())
+                .map(str::to_owned);
+            found.push(Diff {
+                path: PathBuf::from(path),
+                old: None,
+                new,
+                patch: None,
+            });
+        }
+        _ => {}
+    }
+    found
+}
+
+/// Questions parsed from Antigravity's question or elicitation RPC params.
+fn questions_from_params(params: &Value) -> Vec<Question> {
+    if let Some(list) = params["questions"].as_array() {
+        return list
+            .iter()
+            .enumerate()
+            .map(|(idx, q)| {
+                let prompt = ["question", "prompt", "message"]
+                    .into_iter()
+                    .map(|f| text(q, f))
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_default()
+                    .to_owned();
+                let id = match text(q, "id") {
+                    "" if !prompt.is_empty() => prompt.clone(),
+                    "" => idx.to_string(),
+                    id => id.to_owned(),
+                };
+                let header = q["header"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let options = q["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|opt| match opt.as_str() {
+                        Some(label) => QuestionOption {
+                            label: label.to_owned(),
+                            description: None,
+                        },
+                        None => QuestionOption {
+                            label: text(opt, "label").to_owned(),
+                            description: opt["description"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned),
+                        },
+                    })
+                    .collect();
+                let multi_select = q["is_multi_select"]
+                    .as_bool()
+                    .or_else(|| q["multiSelect"].as_bool())
+                    .unwrap_or(false);
+                let secret = q["isSecret"]
+                    .as_bool()
+                    .or_else(|| q["secret"].as_bool())
+                    .unwrap_or(false);
+                Question {
+                    id,
+                    header,
+                    prompt,
+                    options,
+                    multi_select,
+                    secret,
+                }
+            })
+            .collect();
+    }
+    let message = text(params, "message");
+    if message.is_empty() {
+        return Vec::new();
+    }
+    vec![Question {
+        id: "response".to_owned(),
+        header: None,
+        prompt: message.to_owned(),
+        options: Vec::new(),
+        multi_select: false,
+        secret: false,
+    }]
+}
+
+/// A plan built from Antigravity's `update_steps` tool input.
+fn plan_from_steps(raw: &Value) -> Option<Plan> {
+    let steps = raw["steps"].as_array()?;
+    let steps = steps
+        .iter()
+        .map(|step| Step {
+            description: text(step, "title").to_owned(),
+            status: step_status(text(step, "status")),
+        })
+        .collect();
+    Some(Plan {
+        explanation: None,
+        steps,
+    })
+}
+
 /// What the use of a tool gave: the text it shows, or the output it kept.
 fn output(update: &Value) -> String {
     let shown = update["content"].as_array().into_iter().flatten();
-    let texts: Vec<&str> = shown.map(|part| text(&part["content"], "text")).collect();
+    let texts: Vec<&str> = shown
+        .map(|part| text(&part["content"], "text"))
+        .filter(|text| !text.is_empty())
+        .collect();
     if texts.is_empty() {
         text(&update["rawOutput"], "output").to_owned()
     } else {

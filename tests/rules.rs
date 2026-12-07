@@ -358,6 +358,7 @@ fn public_types_round_trip_through_pure_serde() {
         instructions: Some("Brief.".into()),
         model: Some("haiku".into()),
         effort: Some("low".into()),
+        stream: agent::Stream::Both,
         permissions: perms,
         used: Usage {
             input: 10,
@@ -402,9 +403,79 @@ fn public_types_round_trip_through_pure_serde() {
         serde_json::from_str::<Outcome>(&serde_json::to_string(&outcome).unwrap()).unwrap(),
         outcome
     );
-    let event = Event::Text("hi".into());
-    assert_eq!(
-        serde_json::from_str::<Event>(&serde_json::to_string(&event).unwrap()).unwrap(),
-        event
-    );
+    for stream in [
+        agent::Stream::Blocks,
+        agent::Stream::Deltas,
+        agent::Stream::Both,
+    ] {
+        let s = serde_json::to_string(&stream).unwrap();
+        assert_eq!(serde_json::from_str::<agent::Stream>(&s).unwrap(), stream);
+    }
+    for event in [
+        Event::TextDelta("he".into()),
+        Event::ThinkingDelta("hm".into()),
+        Event::Context(agent::Context {
+            used: 4_000,
+            size: 200_000,
+        }),
+        Event::Plan(agent::Plan {
+            explanation: Some("Working".into()),
+            steps: vec![agent::Step {
+                description: "Test".into(),
+                status: agent::StepStatus::InProgress,
+            }],
+        }),
+        Event::Question {
+            id: "q1".into(),
+            questions: vec![agent::Question {
+                id: "choice".into(),
+                header: Some("Mode".into()),
+                prompt: "Pick one".into(),
+                options: vec![agent::QuestionOption {
+                    label: "Fast".into(),
+                    description: Some("Quick run".into()),
+                }],
+                multi_select: false,
+                secret: false,
+            }],
+        },
+        Event::ToolCall {
+            id: "t1".into(),
+            action: Action::Write(vec!["a.rs".into()]),
+            name: "Edit".into(),
+            input: serde_json::json!({"file_path": "a.rs"}),
+            diffs: vec![agent::Diff {
+                path: "a.rs".into(),
+                old: Some("a".into()),
+                new: Some("b".into()),
+                patch: None,
+            }],
+        },
+    ] {
+        assert_eq!(
+            serde_json::from_str::<Event>(&serde_json::to_string(&event).unwrap()).unwrap(),
+            event
+        );
+    }
+    #[cfg(feature = "run")]
+    {
+        use agent::Request;
+        use std::collections::BTreeMap;
+        let reply = Request::Reply {
+            request: "q1".into(),
+            answers: Some(BTreeMap::from([("choice".into(), vec!["Fast".into()])])),
+        };
+        assert_eq!(
+            serde_json::from_str::<Request>(&serde_json::to_string(&reply).unwrap()).unwrap(),
+            reply
+        );
+        let declined: Request = serde_json::from_str(r#"{"reply":{"request":"q1"}}"#).unwrap();
+        assert_eq!(
+            declined,
+            Request::Reply {
+                request: "q1".into(),
+                answers: None,
+            }
+        );
+    }
 }

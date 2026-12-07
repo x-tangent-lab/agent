@@ -69,6 +69,14 @@ pub enum Request {
     /// [`Event::Permission`] carried, with the id it had. It does nothing
     /// when no request with this id waits for an answer.
     Answer { request: String, decision: Decision },
+    /// The reply to questions that an [`Event::Question`] carried, with the
+    /// id it had. `answers` maps each question's id to its chosen option(s)
+    /// or free-form text; `None` declines the question.
+    Reply {
+        request: String,
+        #[cfg_attr(feature = "serde", serde(default))]
+        answers: Option<BTreeMap<String, Vec<String>>>,
+    },
     /// Stop the turn, which then ends as interrupted.
     Interrupt,
 }

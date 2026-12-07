@@ -16,7 +16,7 @@ use std::thread;
 use agent::{
     Cli as AgentCli, Conversation, Covers, Error as AgentError, Link, Operation,
     Permissions as AgentPermissions, Request, Rule as AgentRule, Ruling as AgentRuling, Run,
-    Speaker, Usage,
+    Speaker, Stream as AgentStream, Usage,
 };
 use clic::tree::{Entry, Node, Scalar};
 use clic::value::{ReadCtx, TypeSpec, Value};
@@ -81,6 +81,24 @@ impl From<Cli> for AgentCli {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Clic)]
+enum Stream {
+    #[default]
+    Blocks,
+    Deltas,
+    Both,
+}
+
+impl From<Stream> for AgentStream {
+    fn from(stream: Stream) -> AgentStream {
+        match stream {
+            Stream::Blocks => AgentStream::Blocks,
+            Stream::Deltas => AgentStream::Deltas,
+            Stream::Both => AgentStream::Both,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clic)]
 struct ConversationArgs {
     /// Id of an earlier conversation to resume.
@@ -91,6 +109,9 @@ struct ConversationArgs {
     model: Option<String>,
     /// Reasoning effort level as known by the CLI.
     effort: Option<String>,
+    /// How text and reasoning are delivered (`blocks`, `deltas`, or `both`).
+    #[clic(default)]
+    stream: Stream,
     /// What the agent may do without asking (`"everything"`, or a table of `rules` and `search`).
     #[clic(default)]
     permissions: PermissionsArg,
@@ -316,6 +337,7 @@ impl CliArgs {
                 instructions: self.conversation.instructions,
                 model: self.conversation.model,
                 effort: self.conversation.effort,
+                stream: self.conversation.stream.into(),
                 permissions: self.conversation.permissions.0,
                 used: Usage {
                     input: self.conversation.used.input,
