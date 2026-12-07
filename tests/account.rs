@@ -167,12 +167,15 @@ fn codex_reads_an_account_from_its_app_server() {
     );
     assert_eq!(errand.outcome(true), Ok(Outcome::SignedOut));
 
-    // A program that ended before it answered says why.
+    // A program that ended before it answered says why, even without a
+    // trailing newline.
     let errand = read(Cli::Codex, Operation::Read, "error: no such server\n");
     assert_eq!(
         errand.outcome(false),
         Err("error: no such server".to_owned())
     );
+    let errand = read(Cli::Codex, Operation::Read, "error: no newline");
+    assert_eq!(errand.outcome(false), Err("error: no newline".to_owned()));
 }
 
 /// Antigravity reports one line for each limit, with the share that
