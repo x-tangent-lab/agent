@@ -409,7 +409,7 @@ The features of the crate, in `Cargo.toml`:
 
 - `run` (on by default) enables the cross-platform process runner (`Run`, `Running`, `Speaker`, `Doing`) and brings `rustix` on Unix. Without it, the crate is a pure portable sans-I/O library.
 - `serde` enables symmetric `Serialize` and `Deserialize` across public configuration, event, request, and account types without depending on `clic`.
-- `command` (on by default) builds the `agent` CLI on `clic` v1.0.0 and turns on `run` and `serde`.
+- `command` (on by default) builds the `agent` CLI on `clic` v1 and turns on `run` and `serde`.
 
 ## The command
 
