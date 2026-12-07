@@ -242,6 +242,17 @@ fn a_recorded_exchange_replays_as_it_went() {
                     let call = |event: &Event| matches!(event, Event::ToolCall { id: called, .. } if called == id);
                     assert!(whole.events[..at].iter().any(call), "{name}: {id}");
                 }
+                if let Event::Permission { action, .. } = event {
+                    let matched = whole.events[..at].iter().rev().find_map(|prev| match prev {
+                        Event::ToolCall { action, .. } => Some(action),
+                        _ => None,
+                    });
+                    assert_eq!(
+                        matched,
+                        Some(action),
+                        "{name}: ToolCall action matches Permission"
+                    );
+                }
             }
             for piece in [1, 2, 3, 7, 64, 1000] {
                 let cut = replay(&lines, cli, mode, &conversation, piece, None);

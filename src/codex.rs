@@ -11,7 +11,7 @@ use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::rules::plain;
 use crate::{
-    Action, Chat, Conversation, End, Event, Limit, Needs, Operation, Outcome, Setup, Usage,
+    Action, Chat, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Setup, Usage,
 };
 
 /// What its program needs around it.
@@ -464,7 +464,7 @@ impl Chat for Threaded {
 }
 
 /// The kinds of item that are the use of a tool.
-const TOOLS: [&str; 3] = ["commandExecution", "fileChange", "mcpToolCall"];
+const TOOLS: [&str; 4] = ["commandExecution", "fileChange", "mcpToolCall", "webSearch"];
 
 /// The items of a conversation: what the agent says and does in a turn.
 #[derive(Default)]
@@ -505,8 +505,10 @@ impl Items {
                 if !told {
                     events.push(Event::ToolCall {
                         id: id.to_owned(),
+                        action: item_action(kind, item),
                         name: kind.to_owned(),
                         input: item.clone(),
+                        diffs: item_diffs(kind, item),
                     });
                 }
                 if complete {
@@ -526,18 +528,10 @@ impl Items {
     /// The files that a change which has started touches: each file it
     /// changes, and where it moves one.
     fn changed(&self, item: &str) -> Vec<PathBuf> {
-        let changes = self
-            .started
+        self.started
             .get(item)
-            .and_then(|item| item["changes"].as_array());
-        let paths = changes.into_iter().flatten().flat_map(|change| {
-            let path = change["path"].as_str().filter(|path| !path.is_empty());
-            let moved = change["kind"]["move_path"]
-                .as_str()
-                .filter(|path| !path.is_empty());
-            [path, moved].into_iter().flatten()
-        });
-        paths.map(PathBuf::from).collect()
+            .map(changed_paths)
+            .unwrap_or_default()
     }
 
     /// The tool of this MCP server whose use has started.
@@ -548,6 +542,58 @@ impl Items {
         item.map(|item| text(item, "tool").to_owned())
             .unwrap_or_default()
     }
+}
+
+/// The files that a `fileChange` item touches.
+fn changed_paths(item: &Value) -> Vec<PathBuf> {
+    let changes = item["changes"].as_array();
+    let paths = changes.into_iter().flatten().flat_map(|change| {
+        let path = change["path"].as_str().filter(|path| !path.is_empty());
+        let moved = change["kind"]["move_path"]
+            .as_str()
+            .filter(|path| !path.is_empty());
+        [path, moved].into_iter().flatten()
+    });
+    paths.map(PathBuf::from).collect()
+}
+
+/// The unified action for a Codex tool item.
+fn item_action(kind: &str, item: &Value) -> Action {
+    match kind {
+        "commandExecution" => Action::Command(script(text(item, "command"))),
+        "fileChange" => Action::Write(changed_paths(item)),
+        "mcpToolCall" => Action::Mcp {
+            server: text(item, "server").to_owned(),
+            tool: text(item, "tool").to_owned(),
+        },
+        "webSearch" => Action::Search(text(item, "query").to_owned()),
+        _ => Action::Other(kind.to_owned()),
+    }
+}
+
+/// File edits carried by a Codex `fileChange` item.
+fn item_diffs(kind: &str, item: &Value) -> Vec<Diff> {
+    if kind != "fileChange" {
+        return Vec::new();
+    }
+    item["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|change| {
+            let path = change["path"].as_str().filter(|p| !p.is_empty())?;
+            let patch = change["diff"]
+                .as_str()
+                .filter(|d| !d.is_empty())
+                .map(str::to_owned);
+            Some(Diff {
+                path: PathBuf::from(path),
+                old: None,
+                new: None,
+                patch,
+            })
+        })
+        .collect()
 }
 
 /// The reasoning an item shows: a text, or the parts of a summary.

@@ -210,12 +210,18 @@ pub enum Event {
     Text(String),
     /// Reasoning the agent shows.
     Thinking(String),
-    /// The agent starts to use a tool. The name and the input are the ones
-    /// of its CLI.
+    /// The agent starts to use a tool. `action` classifies the call in shared
+    /// terms across all CLIs; `name` and `input` keep the CLI's own tool call.
     ToolCall {
         id: String,
+        action: Action,
         name: String,
         input: Value,
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Vec::is_empty")
+        )]
+        diffs: Vec<Diff>,
     },
     /// The use of a tool ended. A [`Event::ToolCall`] with the same id
     /// came before.
@@ -241,6 +247,30 @@ pub enum Event {
     /// A message that has no meaning in these terms, as the program wrote
     /// it. A line that is not JSON comes as a text.
     Other(Value),
+}
+
+/// A file edit attached to an [`Event::ToolCall`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Diff {
+    pub path: PathBuf,
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub old: Option<String>,
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub new: Option<String>,
+    /// Unified patch text when the CLI reports a patch instead of old and new
+    /// text.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub patch: Option<String>,
 }
 
 /// How a turn ended.

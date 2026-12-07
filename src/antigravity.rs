@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
-    Action, Chat, Conversation, End, Event, Limit, Needs, Operation, Outcome, Setup, Usage,
+    Action, Chat, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Setup, Usage,
 };
 
 /// What its program needs around it.
@@ -121,7 +121,11 @@ fn action(call: &Value) -> Option<Action> {
         "list_dir" | "grep_search" | "find_by_name" => {
             path(&["DirectoryPath", "SearchPath", "SearchDirectory"]).map(Action::Look)
         }
-        "write_file" | "write_to_file" | "replace_file_content" | "multi_replace_file_content" => {
+        "write_file"
+        | "write_to_file"
+        | "edit_file"
+        | "replace_file_content"
+        | "multi_replace_file_content" => {
             path(&["TargetFile", "Path"]).map(|path| Action::Write(vec![path]))
         }
         "run_command" => given(&["CommandLine"]).map(Action::Command),
@@ -381,10 +385,14 @@ impl Sessions {
                 self.flush(events);
                 let id = text(update, "toolCallId");
                 if self.tools.insert(id.to_owned()) {
+                    let name = tool(update);
+                    let action = action(update).unwrap_or_else(|| Action::Other(name.to_owned()));
                     events.push(Event::ToolCall {
                         id: id.to_owned(),
-                        name: tool(update).to_owned(),
+                        action,
+                        name: name.to_owned(),
                         input: input(update).clone(),
+                        diffs: diffs(update),
                     });
                 }
                 let status = text(update, "status");
@@ -513,10 +521,95 @@ fn input(call: &Value) -> &Value {
     }
 }
 
+/// File edits carried by an Antigravity tool call, from ACP diff content or
+/// Antigravity's raw tool input.
+fn diffs(update: &Value) -> Vec<Diff> {
+    let mut found: Vec<Diff> = update["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| text(part, "type") == "diff")
+        .filter_map(|part| {
+            let path = part["path"].as_str().filter(|p| !p.is_empty())?;
+            Some(Diff {
+                path: PathBuf::from(path),
+                old: part["oldText"].as_str().map(str::to_owned),
+                new: part["newText"].as_str().map(str::to_owned),
+                patch: None,
+            })
+        })
+        .collect();
+    if !found.is_empty() {
+        return found;
+    }
+    let raw = input(update);
+    let path = ["TargetFile", "Path"]
+        .into_iter()
+        .map(|field| text(raw, field))
+        .find(|p| !p.is_empty());
+    let Some(path) = path else {
+        return found;
+    };
+    match text(update, "name") {
+        "replace_file_content" => found.push(Diff {
+            path: PathBuf::from(path),
+            old: raw["TargetContent"].as_str().map(str::to_owned),
+            new: raw["ReplacementContent"].as_str().map(str::to_owned),
+            patch: None,
+        }),
+        "multi_replace_file_content" => {
+            for chunk in raw["ReplacementChunks"].as_array().into_iter().flatten() {
+                found.push(Diff {
+                    path: PathBuf::from(path),
+                    old: chunk["TargetContent"].as_str().map(str::to_owned),
+                    new: chunk["ReplacementContent"].as_str().map(str::to_owned),
+                    patch: None,
+                });
+            }
+        }
+        "edit_file" => {
+            if let Some(edits) = raw["Edits"].as_array() {
+                for edit in edits {
+                    found.push(Diff {
+                        path: PathBuf::from(path),
+                        old: edit["Target"].as_str().map(str::to_owned),
+                        new: edit["Replacement"].as_str().map(str::to_owned),
+                        patch: None,
+                    });
+                }
+            } else {
+                found.push(Diff {
+                    path: PathBuf::from(path),
+                    old: raw["Target"].as_str().map(str::to_owned),
+                    new: raw["Replacement"].as_str().map(str::to_owned),
+                    patch: None,
+                });
+            }
+        }
+        "write_file" | "write_to_file" => {
+            let new = raw["CodeContent"]
+                .as_str()
+                .or_else(|| raw["Content"].as_str())
+                .map(str::to_owned);
+            found.push(Diff {
+                path: PathBuf::from(path),
+                old: None,
+                new,
+                patch: None,
+            });
+        }
+        _ => {}
+    }
+    found
+}
+
 /// What the use of a tool gave: the text it shows, or the output it kept.
 fn output(update: &Value) -> String {
     let shown = update["content"].as_array().into_iter().flatten();
-    let texts: Vec<&str> = shown.map(|part| text(&part["content"], "text")).collect();
+    let texts: Vec<&str> = shown
+        .map(|part| text(&part["content"], "text"))
+        .filter(|text| !text.is_empty())
+        .collect();
     if texts.is_empty() {
         text(&update["rawOutput"], "output").to_owned()
     } else {

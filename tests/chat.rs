@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use agent::{
-    Cli, Conversation, Covers, Decision, End, Event, Mode, Permissions, Rule, Ruling, Session,
-    Usage,
+    Action, Cli, Conversation, Covers, Decision, Diff, End, Event, Mode, Permissions, Rule, Ruling,
+    Session, Usage,
 };
 use serde_json::{Value, json};
 
@@ -351,8 +351,10 @@ fn what_antigravity_sends_in_pieces_comes_whole_and_in_order() {
             Event::Text("hello".to_owned()),
             Event::ToolCall {
                 id: "t".to_owned(),
+                action: Action::Other("run_command".to_owned()),
                 name: "run_command".to_owned(),
                 input: json!({}),
+                diffs: Vec::new(),
             },
             Event::ToolResult {
                 id: "t".to_owned(),
@@ -796,4 +798,268 @@ fn the_count_of_tokens_covers_the_whole_conversation() {
         output: 40,
     };
     assert_eq!(counted(read(&mut codex, update).0), [whole]);
+}
+
+/// Every `Event::ToolCall` carries a unified `action` alongside the CLI's
+/// native name and input, plus structured `diffs` for file edits.
+#[test]
+fn tool_calls_report_unified_actions_and_diffs_across_clis() {
+    let mut claude = chat(Cli::ClaudeCode);
+    let claude_msg = json!({
+        "type": "assistant",
+        "message": {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "e1",
+                    "name": "Edit",
+                    "input": {"file_path": "/work/a.rs", "old_string": "old", "new_string": "new"}
+                },
+                {
+                    "type": "tool_use",
+                    "id": "m1",
+                    "name": "MultiEdit",
+                    "input": {
+                        "file_path": "/work/b.rs",
+                        "edits": [
+                            {"old_string": "a", "new_string": "b"},
+                            {"old_string": "c", "new_string": "d"}
+                        ]
+                    }
+                },
+                {
+                    "type": "tool_use",
+                    "id": "w1",
+                    "name": "Write",
+                    "input": {"file_path": "/work/c.rs", "content": "hello"}
+                },
+                {
+                    "type": "tool_use",
+                    "id": "c1",
+                    "name": "Bash",
+                    "input": {"command": "cargo test"}
+                }
+            ]
+        }
+    });
+    let (events, _) = read(&mut claude, claude_msg);
+    assert_eq!(
+        events,
+        [
+            Event::ToolCall {
+                id: "e1".into(),
+                action: Action::Write(vec!["/work/a.rs".into()]),
+                name: "Edit".into(),
+                input: json!({"file_path": "/work/a.rs", "old_string": "old", "new_string": "new"}),
+                diffs: vec![Diff {
+                    path: "/work/a.rs".into(),
+                    old: Some("old".into()),
+                    new: Some("new".into()),
+                    patch: None,
+                }],
+            },
+            Event::ToolCall {
+                id: "m1".into(),
+                action: Action::Write(vec!["/work/b.rs".into()]),
+                name: "MultiEdit".into(),
+                input: json!({
+                    "file_path": "/work/b.rs",
+                    "edits": [
+                        {"old_string": "a", "new_string": "b"},
+                        {"old_string": "c", "new_string": "d"}
+                    ]
+                }),
+                diffs: vec![
+                    Diff {
+                        path: "/work/b.rs".into(),
+                        old: Some("a".into()),
+                        new: Some("b".into()),
+                        patch: None,
+                    },
+                    Diff {
+                        path: "/work/b.rs".into(),
+                        old: Some("c".into()),
+                        new: Some("d".into()),
+                        patch: None,
+                    },
+                ],
+            },
+            Event::ToolCall {
+                id: "w1".into(),
+                action: Action::Write(vec!["/work/c.rs".into()]),
+                name: "Write".into(),
+                input: json!({"file_path": "/work/c.rs", "content": "hello"}),
+                diffs: vec![Diff {
+                    path: "/work/c.rs".into(),
+                    old: None,
+                    new: Some("hello".into()),
+                    patch: None,
+                }],
+            },
+            Event::ToolCall {
+                id: "c1".into(),
+                action: Action::Command("cargo test".into()),
+                name: "Bash".into(),
+                input: json!({"command": "cargo test"}),
+                diffs: Vec::new(),
+            },
+        ]
+    );
+
+    let mut codex = chat(Cli::Codex);
+    codex.opening();
+    let patch = "@@ -1 +1 @@\n-old\n+new\n";
+    let fc = json!({
+        "method": "item/started",
+        "params": {
+            "item": {
+                "id": "fc1",
+                "type": "fileChange",
+                "changes": [{"path": "/work/a.rs", "kind": {"type": "update"}, "diff": patch}]
+            }
+        }
+    });
+    let cmd = json!({
+        "method": "item/started",
+        "params": {
+            "item": {"id": "cmd1", "type": "commandExecution", "command": "/bin/sh -lc 'cargo check'"}
+        }
+    });
+    let mcp = json!({
+        "method": "item/started",
+        "params": {
+            "item": {"id": "mcp1", "type": "mcpToolCall", "server": "docs", "tool": "search"}
+        }
+    });
+    let search = json!({
+        "method": "item/started",
+        "params": {
+            "item": {"id": "ws1", "type": "webSearch", "query": "rust"}
+        }
+    });
+    let mut events = Vec::new();
+    for msg in [fc, cmd, mcp, search] {
+        events.extend(read(&mut codex, msg).0);
+    }
+    assert_eq!(
+        events,
+        [
+            Event::ToolCall {
+                id: "fc1".into(),
+                action: Action::Write(vec!["/work/a.rs".into()]),
+                name: "fileChange".into(),
+                input: json!({
+                    "id": "fc1",
+                    "type": "fileChange",
+                    "changes": [{"path": "/work/a.rs", "kind": {"type": "update"}, "diff": patch}]
+                }),
+                diffs: vec![Diff {
+                    path: "/work/a.rs".into(),
+                    old: None,
+                    new: None,
+                    patch: Some(patch.into()),
+                }],
+            },
+            Event::ToolCall {
+                id: "cmd1".into(),
+                action: Action::Command("cargo check".into()),
+                name: "commandExecution".into(),
+                input: json!({"id": "cmd1", "type": "commandExecution", "command": "/bin/sh -lc 'cargo check'"}),
+                diffs: Vec::new(),
+            },
+            Event::ToolCall {
+                id: "mcp1".into(),
+                action: Action::Mcp {
+                    server: "docs".into(),
+                    tool: "search".into(),
+                },
+                name: "mcpToolCall".into(),
+                input: json!({"id": "mcp1", "type": "mcpToolCall", "server": "docs", "tool": "search"}),
+                diffs: Vec::new(),
+            },
+            Event::ToolCall {
+                id: "ws1".into(),
+                action: Action::Search("rust".into()),
+                name: "webSearch".into(),
+                input: json!({"id": "ws1", "type": "webSearch", "query": "rust"}),
+                diffs: Vec::new(),
+            },
+        ]
+    );
+
+    let mut antigravity = chat(Cli::Antigravity);
+    open_antigravity(&mut antigravity);
+    let update = |u: Value| json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": u}});
+    let acp_diff = update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "a1",
+        "name": "edit_file",
+        "rawInput": {"Path": "/work/x.rs"},
+        "content": [{"type": "diff", "path": "/work/x.rs", "oldText": "before", "newText": "after"}]
+    }));
+    let raw_replace = update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "a2",
+        "name": "replace_file_content",
+        "rawInput": {
+            "TargetFile": "/work/y.rs",
+            "TargetContent": "one",
+            "ReplacementContent": "two"
+        }
+    }));
+    let raw_write = update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "a3",
+        "name": "write_file",
+        "rawInput": {"Path": "/work/z.rs", "Content": "fresh"}
+    }));
+    let mut events = Vec::new();
+    for msg in [acp_diff, raw_replace, raw_write] {
+        events.extend(read(&mut antigravity, msg).0);
+    }
+    assert_eq!(
+        events,
+        [
+            Event::ToolCall {
+                id: "a1".into(),
+                action: Action::Write(vec!["/work/x.rs".into()]),
+                name: "edit_file".into(),
+                input: json!({"Path": "/work/x.rs"}),
+                diffs: vec![Diff {
+                    path: "/work/x.rs".into(),
+                    old: Some("before".into()),
+                    new: Some("after".into()),
+                    patch: None,
+                }],
+            },
+            Event::ToolCall {
+                id: "a2".into(),
+                action: Action::Write(vec!["/work/y.rs".into()]),
+                name: "replace_file_content".into(),
+                input: json!({
+                    "TargetFile": "/work/y.rs",
+                    "TargetContent": "one",
+                    "ReplacementContent": "two"
+                }),
+                diffs: vec![Diff {
+                    path: "/work/y.rs".into(),
+                    old: Some("one".into()),
+                    new: Some("two".into()),
+                    patch: None,
+                }],
+            },
+            Event::ToolCall {
+                id: "a3".into(),
+                action: Action::Write(vec!["/work/z.rs".into()]),
+                name: "write_file".into(),
+                input: json!({"Path": "/work/z.rs", "Content": "fresh"}),
+                diffs: vec![Diff {
+                    path: "/work/z.rs".into(),
+                    old: None,
+                    new: Some("fresh".into()),
+                    patch: None,
+                }],
+            },
+        ]
+    );
 }

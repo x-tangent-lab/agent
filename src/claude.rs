@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
-    Action, Chat, Conversation, End, Event, Limit, Needs, Operation, Outcome, Setup, Usage,
+    Action, Chat, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Setup, Usage,
 };
 
 /// What its program needs around it.
@@ -222,11 +222,19 @@ fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
                     "thinking" if !text(block, "thinking").is_empty() => {
                         events.push(Event::Thinking(text(block, "thinking").to_owned()));
                     }
-                    "tool_use" => events.push(Event::ToolCall {
-                        id: text(block, "id").to_owned(),
-                        name: text(block, "name").to_owned(),
-                        input: block["input"].clone(),
-                    }),
+                    "tool_use" => {
+                        let name = text(block, "name");
+                        let input = &block["input"];
+                        let action =
+                            action(name, input).unwrap_or_else(|| Action::Other(name.to_owned()));
+                        events.push(Event::ToolCall {
+                            id: text(block, "id").to_owned(),
+                            action,
+                            name: name.to_owned(),
+                            input: input.clone(),
+                            diffs: diffs(name, input),
+                        });
+                    }
                     _ => {}
                 }
             }
@@ -258,6 +266,40 @@ fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
             }));
         }
         _ => events.push(Event::Other(message.clone())),
+    }
+}
+
+/// File edits carried by a Claude Code tool call, if any.
+fn diffs(tool: &str, input: &Value) -> Vec<Diff> {
+    let path = text(input, "file_path");
+    if path.is_empty() {
+        return Vec::new();
+    }
+    match tool {
+        "Edit" => vec![Diff {
+            path: PathBuf::from(path),
+            old: input["old_string"].as_str().map(str::to_owned),
+            new: input["new_string"].as_str().map(str::to_owned),
+            patch: None,
+        }],
+        "MultiEdit" => input["edits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|edit| Diff {
+                path: PathBuf::from(path),
+                old: edit["old_string"].as_str().map(str::to_owned),
+                new: edit["new_string"].as_str().map(str::to_owned),
+                patch: None,
+            })
+            .collect(),
+        "Write" => vec![Diff {
+            path: PathBuf::from(path),
+            old: None,
+            new: input["content"].as_str().map(str::to_owned),
+            patch: None,
+        }],
+        _ => Vec::new(),
     }
 }
 
