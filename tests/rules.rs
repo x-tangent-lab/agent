@@ -353,12 +353,34 @@ fn public_types_round_trip_through_pure_serde() {
         Permissions::Everything
     );
 
+    let mut mcp_servers = std::collections::BTreeMap::new();
+    mcp_servers.insert(
+        "docs".into(),
+        agent::McpServer::Stdio {
+            command: "npx".into(),
+            args: vec!["-y".into(), "@example/docs".into()],
+            env: std::collections::BTreeMap::from([("TOKEN".into(), "x".into())]),
+        },
+    );
+    mcp_servers.insert(
+        "api".into(),
+        agent::McpServer::Http {
+            url: "https://example.com/mcp".into(),
+            headers: std::collections::BTreeMap::from([(
+                "Authorization".into(),
+                "Bearer y".into(),
+            )]),
+        },
+    );
     let conv = Conversation {
         resume: Some("abc".into()),
+        fork: true,
         instructions: Some("Brief.".into()),
         model: Some("haiku".into()),
         effort: Some("low".into()),
         stream: agent::Stream::Both,
+        mcp_servers,
+        output_schema: Some(serde_json::json!({"type": "object"})),
         permissions: perms,
         used: Usage {
             input: 10,

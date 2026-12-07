@@ -11,8 +11,8 @@ use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::rules::plain;
 use crate::{
-    Action, Chat, Context, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Plan,
-    Question, QuestionOption, Setup, Step, Usage, step_status,
+    Action, Chat, Context, Conversation, Diff, End, Event, Limit, McpServer, Needs, Operation,
+    Outcome, Plan, Question, QuestionOption, Setup, Step, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -32,6 +32,7 @@ pub(crate) const NEEDS: Needs = Needs {
 pub(crate) fn session(conversation: &Conversation) -> Setup {
     let chat = Threaded {
         open: open(conversation),
+        output_schema: conversation.output_schema.clone(),
         thread: None,
         turn: None,
         broken: false,
@@ -56,7 +57,7 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
 pub(crate) fn screen(conversation: &Conversation) -> Vec<String> {
     let mut arguments = Vec::new();
     if conversation.resume.is_some() {
-        arguments.push("resume".to_owned());
+        arguments.push(if conversation.fork { "fork" } else { "resume" }.to_owned());
     }
     if let Some(model) = &conversation.model {
         arguments.push(format!("--model={model}"));
@@ -162,6 +163,34 @@ fn open(conversation: &Conversation) -> Value {
     if let Some(effort) = &conversation.effort {
         config.insert("model_reasoning_effort".to_owned(), json!(effort));
     }
+    if !conversation.mcp_servers.is_empty() {
+        let mut servers = serde_json::Map::new();
+        for (name, server) in &conversation.mcp_servers {
+            let entry = match server {
+                McpServer::Stdio { command, args, env } => {
+                    let mut map = serde_json::Map::new();
+                    map.insert("command".to_owned(), json!(command));
+                    if !args.is_empty() {
+                        map.insert("args".to_owned(), json!(args));
+                    }
+                    if !env.is_empty() {
+                        map.insert("env".to_owned(), json!(env));
+                    }
+                    Value::Object(map)
+                }
+                McpServer::Http { url, headers } => {
+                    let mut map = serde_json::Map::new();
+                    map.insert("url".to_owned(), json!(url));
+                    if !headers.is_empty() {
+                        map.insert("http_headers".to_owned(), json!(headers));
+                    }
+                    Value::Object(map)
+                }
+            };
+            servers.insert(name.clone(), entry);
+        }
+        config.insert("mcp_servers".to_owned(), Value::Object(servers));
+    }
     if !config.is_empty() {
         params["config"] = Value::Object(config);
     }
@@ -171,15 +200,20 @@ fn open(conversation: &Conversation) -> Value {
     if let Some(model) = &conversation.model {
         params["model"] = json!(model);
     }
-    let method = match &conversation.resume {
-        Some(id) => {
+    let method = match (&conversation.resume, conversation.fork) {
+        (Some(id), true) => {
+            params["threadId"] = json!(id);
+            params["excludeTurns"] = json!(true);
+            "thread/fork"
+        }
+        (Some(id), false) => {
             // The turns of before are the caller's to keep, not Codex's to
             // send again.
             params["threadId"] = json!(id);
             params["excludeTurns"] = json!(true);
             "thread/resume"
         }
-        None => "thread/start",
+        (None, _) => "thread/start",
     };
     json!({"id": OPEN, "method": method, "params": params})
 }
@@ -195,6 +229,8 @@ enum Sent {
 struct Threaded {
     /// The request that opens the thread.
     open: Value,
+    /// Optional JSON Schema constraining each turn's final response.
+    output_schema: Option<Value>,
     /// The thread, once it is open.
     thread: Option<String>,
     /// The turn that runs.
@@ -224,7 +260,11 @@ impl Threaded {
     fn turn_start(&mut self, thread: &str, text: &str) -> Value {
         let id = self.request(Some(Sent::Turn));
         let input = json!([{"type": "text", "text": text, "text_elements": []}]);
-        json!({"id": id, "method": "turn/start", "params": {"threadId": thread, "input": input}})
+        let mut params = json!({"threadId": thread, "input": input});
+        if let Some(schema) = &self.output_schema {
+            params["outputSchema"] = schema.clone();
+        }
+        json!({"id": id, "method": "turn/start", "params": params})
     }
 
     /// The id of a new request.

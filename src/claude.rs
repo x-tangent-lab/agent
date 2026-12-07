@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
-    Action, Chat, Context, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Plan,
-    Question, QuestionOption, Setup, Step, Stream, Usage, step_status,
+    Action, Chat, Context, Conversation, Diff, End, Event, Limit, McpServer, Needs, Operation,
+    Outcome, Plan, Question, QuestionOption, Setup, Step, Stream, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -52,6 +52,9 @@ fn arguments(conversation: &Conversation) -> Vec<String> {
     if conversation.stream != Stream::Blocks {
         arguments.push("--include-partial-messages".to_owned());
     }
+    if let Some(schema) = &conversation.output_schema {
+        arguments.push(format!("--json-schema={schema}"));
+    }
     arguments.extend(options(conversation));
     arguments
 }
@@ -67,9 +70,44 @@ pub(crate) fn options(conversation: &Conversation) -> Vec<String> {
     let given = options
         .into_iter()
         .filter_map(|(option, value)| Some((option, value.as_ref()?)));
-    given
+    let mut args: Vec<String> = given
         .map(|(option, value)| format!("{option}={value}"))
-        .collect()
+        .collect();
+    if conversation.fork && conversation.resume.is_some() {
+        args.push("--fork-session".to_owned());
+    }
+    if !conversation.mcp_servers.is_empty() {
+        let mut servers = serde_json::Map::new();
+        for (name, server) in &conversation.mcp_servers {
+            let entry = match server {
+                McpServer::Stdio { command, args, env } => {
+                    let mut map = serde_json::Map::new();
+                    map.insert("command".to_owned(), json!(command));
+                    if !args.is_empty() {
+                        map.insert("args".to_owned(), json!(args));
+                    }
+                    if !env.is_empty() {
+                        map.insert("env".to_owned(), json!(env));
+                    }
+                    Value::Object(map)
+                }
+                McpServer::Http { url, headers } => {
+                    let mut map = serde_json::Map::new();
+                    map.insert("type".to_owned(), json!("http"));
+                    map.insert("url".to_owned(), json!(url));
+                    if !headers.is_empty() {
+                        map.insert("headers".to_owned(), json!(headers));
+                    }
+                    Value::Object(map)
+                }
+            };
+            servers.insert(name.clone(), entry);
+        }
+        let config = json!({"mcpServers": servers});
+        args.push(format!("--mcp-config={config}"));
+        args.push("--strict-mcp-config".to_owned());
+    }
+    args
 }
 
 /// The action that the use of a tool stands for, or `None` for a tool that
@@ -85,10 +123,11 @@ fn action(tool: &str, input: &Value) -> Option<Action> {
         "WebFetch" => Action::Fetch(text(input, "url").to_owned()),
         "WebSearch" => Action::Search(text(input, "query").to_owned()),
         // Loading the description of a tool, keeping a list of what to do,
-        // planning, reading the instructions of a skill, and starting or
-        // stopping a subagent, whose own tools ask in their turn.
-        "ToolSearch" | "TodoWrite" | "EnterPlanMode" | "ExitPlanMode" | "Skill" | "Agent"
-        | "TaskStop" => return None,
+        // planning, reading the instructions of a skill, emitting structured
+        // output, and starting or stopping a subagent, whose own tools ask in
+        // their turn.
+        "ToolSearch" | "TodoWrite" | "EnterPlanMode" | "ExitPlanMode" | "Skill"
+        | "StructuredOutput" | "Agent" | "TaskStop" => return None,
         tool => match tool
             .strip_prefix("mcp__")
             .and_then(|tool| tool.split_once("__"))
@@ -119,6 +158,8 @@ struct Streaming {
     /// The primary model reported by init or assistant messages, used to pick
     /// the right `modelUsage` entry for context window reporting.
     model: Option<String>,
+    /// Whether any `text` block was emitted in the current turn.
+    saw_text: bool,
 }
 
 impl Chat for Streaming {
@@ -235,10 +276,17 @@ impl Chat for Streaming {
                 events.push(Event::Other(message.clone()));
             }
             kind => {
-                hear(message, self.interrupted, &mut self.model, events);
+                hear(
+                    message,
+                    self.interrupted,
+                    &mut self.model,
+                    &mut self.saw_text,
+                    events,
+                );
                 if kind == "result" {
                     self.working = self.working.saturating_sub(1);
                     self.interrupted = false;
+                    self.saw_text = false;
                     self.asked.clear();
                     self.questions.clear();
                 }
@@ -249,7 +297,13 @@ impl Chat for Streaming {
 
 /// Reads one message of the program's output. `interrupted` says whether
 /// the caller interrupted the turn it belongs to.
-fn hear(message: &Value, interrupted: bool, model: &mut Option<String>, events: &mut Vec<Event>) {
+fn hear(
+    message: &Value,
+    interrupted: bool,
+    model: &mut Option<String>,
+    saw_text: &mut bool,
+    events: &mut Vec<Event>,
+) {
     let blocks = || {
         message["message"]["content"]
             .as_array()
@@ -292,7 +346,10 @@ fn hear(message: &Value, interrupted: bool, model: &mut Option<String>, events: 
             }
             for block in blocks() {
                 match text(block, "type") {
-                    "text" => events.push(Event::Text(text(block, "text").to_owned())),
+                    "text" => {
+                        *saw_text = true;
+                        events.push(Event::Text(text(block, "text").to_owned()));
+                    }
                     // A block may hold a signature and no reasoning to show.
                     "thinking" if !text(block, "thinking").is_empty() => {
                         events.push(Event::Thinking(text(block, "thinking").to_owned()));
@@ -329,6 +386,9 @@ fn hear(message: &Value, interrupted: bool, model: &mut Option<String>, events: 
             }
         }
         "result" => {
+            if !*saw_text && !message["structured_output"].is_null() {
+                events.push(Event::Text(message["structured_output"].to_string()));
+            }
             events.push(Event::Usage(usage(message)));
             if let Some(ctx) = context(message, model.as_deref()) {
                 events.push(Event::Context(ctx));

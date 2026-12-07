@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
-    Action, Chat, Context, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Plan,
-    Question, QuestionOption, Setup, Step, Usage, step_status,
+    Action, Chat, Context, Conversation, Diff, End, Event, Limit, McpServer, Needs, Operation,
+    Outcome, Plan, Question, QuestionOption, Setup, Step, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -47,7 +47,9 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
     let chat = Box::new(Sessions {
         open: open(conversation),
         settings,
-        resumed: conversation.resume.clone(),
+        resumed: (!conversation.fork)
+            .then(|| conversation.resume.clone())
+            .flatten(),
         session: None,
         unsettled: 0,
         broken: false,
@@ -70,13 +72,14 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
 }
 
 /// The arguments that open its screen for a conversation. It has no place
-/// there for instructions or for an effort.
+/// there for instructions.
 pub(crate) fn screen(conversation: &Conversation) -> Result<Vec<String>, String> {
-    if conversation.instructions.is_some() || conversation.effort.is_some() {
-        return Err("Antigravity's screen takes no instructions and no effort".into());
+    if conversation.instructions.is_some() {
+        return Err("Antigravity's screen takes no instructions".into());
     }
     let options = [
         ("--model", &conversation.model),
+        ("--effort", &conversation.effort),
         ("--conversation", &conversation.resume),
     ];
     let given = options
@@ -186,19 +189,65 @@ fn initialize() -> Value {
     request(INITIALIZE, "initialize", params)
 }
 
-/// The request that opens the session of a conversation, new or resumed. It
-/// names no folder: the session is in the one where the program runs.
+/// The request that opens the session of a conversation, new, resumed, or
+/// forked. It names no folder: the session is in the one where the program runs.
 fn open(conversation: &Conversation) -> Value {
-    let mut params = json!({"mcpServers": []});
-    if let Some(instructions) = &conversation.instructions {
-        params["_meta"] = json!({"antigravity": {"systemPrompt": {"append": instructions}}});
+    let mcp_servers: Vec<Value> = conversation
+        .mcp_servers
+        .iter()
+        .map(|(name, server)| match server {
+            McpServer::Stdio { command, args, env } => {
+                let env: Vec<Value> = env
+                    .iter()
+                    .map(|(k, v)| json!({"name": k, "value": v}))
+                    .collect();
+                json!({
+                    "name": name,
+                    "command": command,
+                    "args": args,
+                    "env": env,
+                })
+            }
+            McpServer::Http { url, headers } => {
+                let headers: Vec<Value> = headers
+                    .iter()
+                    .map(|(k, v)| json!({"name": k, "value": v}))
+                    .collect();
+                json!({
+                    "type": "http",
+                    "name": name,
+                    "url": url,
+                    "headers": headers,
+                })
+            }
+        })
+        .collect();
+    let mut params = json!({"mcpServers": mcp_servers});
+    let append = match (&conversation.instructions, &conversation.output_schema) {
+        (Some(instructions), Some(schema)) => Some(format!(
+            "{instructions}\n\nReturn your final response as valid JSON conforming strictly to \
+             this JSON Schema, with no surrounding markdown or commentary:\n{schema}"
+        )),
+        (Some(instructions), None) => Some(instructions.clone()),
+        (None, Some(schema)) => Some(format!(
+            "Return your final response as valid JSON conforming strictly to this JSON Schema, \
+             with no surrounding markdown or commentary:\n{schema}"
+        )),
+        (None, None) => None,
+    };
+    if let Some(append) = append {
+        params["_meta"] = json!({"antigravity": {"systemPrompt": {"append": append}}});
     }
-    let method = match &conversation.resume {
-        Some(id) => {
+    let method = match (&conversation.resume, conversation.fork) {
+        (Some(id), true) => {
+            params["sessionId"] = json!(id);
+            "session/fork"
+        }
+        (Some(id), false) => {
             params["sessionId"] = json!(id);
             "session/resume"
         }
-        None => "session/new",
+        (None, _) => "session/new",
     };
     request(OPEN, method, params)
 }

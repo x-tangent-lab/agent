@@ -172,15 +172,50 @@ pub enum Stream {
     Both,
 }
 
+/// An MCP server attached to a conversation.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "transport", rename_all = "kebab-case"))]
+pub enum McpServer {
+    /// A local MCP server launched over standard input and output.
+    Stdio {
+        command: String,
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Vec::is_empty")
+        )]
+        args: Vec<String>,
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "BTreeMap::is_empty")
+        )]
+        env: BTreeMap<String, String>,
+    },
+    /// A remote MCP server reached over streamable HTTP.
+    Http {
+        url: String,
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "BTreeMap::is_empty")
+        )]
+        headers: BTreeMap<String, String>,
+    },
+}
+
 /// What a conversation is opened with. It takes place in the folder where
 /// the caller starts the program.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct Conversation {
     /// The id of an earlier conversation to go on with, as an
     /// [`Event::Conversation`] gave it. `None` starts a new one.
     pub resume: Option<String>,
+    /// When `true` alongside [`Conversation::resume`], fork the resumed
+    /// conversation into a new conversation id instead of appending to the
+    /// original.
+    pub fork: bool,
     /// Instructions for the agent, added to the ones its CLI gives it.
     pub instructions: Option<String>,
     /// The model, under the name the CLI knows it by. `None` leaves the
@@ -192,6 +227,12 @@ pub struct Conversation {
     /// How text and reasoning are delivered: complete blocks, incremental
     /// deltas, or both.
     pub stream: Stream,
+    /// Named MCP servers attached to the conversation.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "BTreeMap::is_empty"))]
+    pub mcp_servers: BTreeMap<String, McpServer>,
+    /// Optional JSON Schema constraining the agent's final response.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub output_schema: Option<Value>,
     pub permissions: Permissions,
     /// The tokens that the conversation used before, for one that is
     /// resumed: what the last [`Event::Usage`] of its earlier runs said.

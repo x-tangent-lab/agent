@@ -14,7 +14,7 @@ use std::process::{ExitCode, ExitStatus};
 use std::thread;
 
 use agent::{
-    Cli as AgentCli, Conversation, Covers, Error as AgentError, Link, Operation,
+    Cli as AgentCli, Conversation, Covers, Error as AgentError, Link, McpServer, Operation,
     Permissions as AgentPermissions, Request, Rule as AgentRule, Ruling as AgentRuling, Run,
     Speaker, Stream as AgentStream, Usage,
 };
@@ -103,6 +103,9 @@ impl From<Stream> for AgentStream {
 struct ConversationArgs {
     /// Id of an earlier conversation to resume.
     resume: Option<String>,
+    /// Fork the resumed conversation into a new conversation id.
+    #[clic(default)]
+    fork: bool,
     /// Additional instructions for the agent.
     instructions: Option<String>,
     /// Model name as known by the CLI.
@@ -112,12 +115,174 @@ struct ConversationArgs {
     /// How text and reasoning are delivered (`blocks`, `deltas`, or `both`).
     #[clic(default)]
     stream: Stream,
+    /// Named MCP servers attached to the conversation.
+    #[clic(default)]
+    mcp_servers: BTreeMap<String, McpServerArg>,
+    /// Optional JSON Schema constraining the agent's final response.
+    output_schema: Option<JsonValueArg>,
     /// What the agent may do without asking (`"everything"`, or a table of `rules` and `search`).
     #[clic(default)]
     permissions: PermissionsArg,
     /// Tokens already used by a resumed conversation.
     #[clic(default)]
     used: UsageArgs,
+}
+
+#[derive(Debug)]
+struct McpServerArg(McpServer);
+
+#[derive(Debug, Clone, Copy, Clic)]
+enum McpTransport {
+    Stdio,
+    Http,
+}
+
+#[derive(Debug, Clic)]
+struct McpServerKeysArg {
+    /// Transport (`stdio` or `http`).
+    transport: McpTransport,
+    /// Executable for a `stdio` server.
+    command: Option<String>,
+    /// Arguments passed to a `stdio` server.
+    #[clic(default)]
+    args: Vec<String>,
+    /// Environment variables passed to a `stdio` server.
+    #[clic(default)]
+    env: BTreeMap<String, String>,
+    /// Endpoint URL for an `http` server.
+    url: Option<String>,
+    /// HTTP headers sent to an `http` server.
+    #[clic(default)]
+    headers: BTreeMap<String, String>,
+}
+
+impl Value for McpServerArg {
+    const TYPE_SPEC: TypeSpec = <McpServerKeysArg as Value>::TYPE_SPEC;
+
+    fn read(entry: &Entry, ctx: &mut ReadCtx) -> Option<Self> {
+        let keys = <McpServerKeysArg as Value>::read(entry, ctx)?;
+        match keys.transport {
+            McpTransport::Stdio => {
+                let mut ok = true;
+                if keys.url.is_some() {
+                    ctx.error(entry, ErrorKind::Validation, "`url` is for `http` servers");
+                    ok = false;
+                }
+                if !keys.headers.is_empty() {
+                    ctx.error(
+                        entry,
+                        ErrorKind::Validation,
+                        "`headers` is for `http` servers",
+                    );
+                    ok = false;
+                }
+                let Some(command) = keys.command.filter(|c| !c.is_empty()) else {
+                    ctx.error(
+                        entry,
+                        ErrorKind::Validation,
+                        "`command` is required for `stdio` servers",
+                    );
+                    return None;
+                };
+                ok.then_some(Self(McpServer::Stdio {
+                    command,
+                    args: keys.args,
+                    env: keys.env,
+                }))
+            }
+            McpTransport::Http => {
+                let mut ok = true;
+                if keys.command.is_some() {
+                    ctx.error(
+                        entry,
+                        ErrorKind::Validation,
+                        "`command` is for `stdio` servers",
+                    );
+                    ok = false;
+                }
+                if !keys.args.is_empty() {
+                    ctx.error(
+                        entry,
+                        ErrorKind::Validation,
+                        "`args` is for `stdio` servers",
+                    );
+                    ok = false;
+                }
+                if !keys.env.is_empty() {
+                    ctx.error(entry, ErrorKind::Validation, "`env` is for `stdio` servers");
+                    ok = false;
+                }
+                let Some(url) = keys.url.filter(|u| !u.is_empty()) else {
+                    ctx.error(
+                        entry,
+                        ErrorKind::Validation,
+                        "`url` is required for `http` servers",
+                    );
+                    return None;
+                };
+                ok.then_some(Self(McpServer::Http {
+                    url,
+                    headers: keys.headers,
+                }))
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct JsonValueArg(serde_json::Value);
+
+impl Value for JsonValueArg {
+    const TYPE_SPEC: TypeSpec = TypeSpec::Custom("JSON");
+
+    fn read(entry: &Entry, ctx: &mut ReadCtx) -> Option<Self> {
+        entry_to_json(entry, ctx).map(Self)
+    }
+}
+
+fn entry_to_json(entry: &Entry, ctx: &mut ReadCtx) -> Option<serde_json::Value> {
+    match &entry.node {
+        Node::Table(table) => {
+            let mut map = serde_json::Map::new();
+            for (key, value) in table {
+                map.insert(key.clone(), entry_to_json(value, ctx)?);
+            }
+            Some(serde_json::Value::Object(map))
+        }
+        Node::List(items) => {
+            let mut list = Vec::with_capacity(items.len());
+            for item in items {
+                list.push(entry_to_json(item, ctx)?);
+            }
+            Some(serde_json::Value::Array(list))
+        }
+        Node::Scalar(scalar) => match scalar {
+            Scalar::String(s) => Some(serde_json::Value::String(s.clone())),
+            Scalar::OsString(s) => {
+                Some(serde_json::Value::String(s.to_string_lossy().into_owned()))
+            }
+            Scalar::Int(n) => i64::try_from(*n).ok().map(serde_json::Value::from),
+            Scalar::Uint(n) => u64::try_from(*n).ok().map(serde_json::Value::from),
+            Scalar::Float(f) => serde_json::Number::from_f64(*f).map(serde_json::Value::Number),
+            Scalar::Bool(b) => Some(serde_json::Value::Bool(*b)),
+            Scalar::Null => Some(serde_json::Value::Null),
+            _ => {
+                ctx.error(entry, ErrorKind::Deserialize, "unsupported scalar value");
+                None
+            }
+        },
+        Node::Typed { value, .. } => match serde_json::from_str::<serde_json::Value>(value) {
+            Ok(parsed) => Some(parsed),
+            Err(error) => {
+                ctx.error(entry, ErrorKind::Syntax, format!("invalid JSON: {error}"));
+                None
+            }
+        },
+        _ => {
+            ctx.error(entry, ErrorKind::Deserialize, "unsupported value");
+            None
+        }
+    }
 }
 
 #[derive(Debug, Default, Clic)]
@@ -334,10 +499,18 @@ impl CliArgs {
             prompt: self.prompt,
             conversation: Conversation {
                 resume: self.conversation.resume,
+                fork: self.conversation.fork,
                 instructions: self.conversation.instructions,
                 model: self.conversation.model,
                 effort: self.conversation.effort,
                 stream: self.conversation.stream.into(),
+                mcp_servers: self
+                    .conversation
+                    .mcp_servers
+                    .into_iter()
+                    .map(|(name, server)| (name, server.0))
+                    .collect(),
+                output_schema: self.conversation.output_schema.map(|schema| schema.0),
                 permissions: self.conversation.permissions.0,
                 used: Usage {
                     input: self.conversation.used.input,
