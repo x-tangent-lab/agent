@@ -151,7 +151,7 @@ An errand prints what came of it as one line of JSON: `"signed-in"`, `"signed-ou
 
 ## What it must not know
 
-Sandboxes, or anything else of Lane. It is given a choice of CLI and bytes, and gives back arguments, bytes and events.
+Sandboxes, or anything of a project that uses it. It is given a choice of CLI and bytes, and gives back arguments, bytes and events.
 
 ## How stable this is
 
