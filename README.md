@@ -1,6 +1,6 @@
 # agent
 
-Speak to the CLI of a coding agent through one interface, whichever CLI it is: Claude Code, Codex, Antigravity, or any other that speaks the Agent Client Protocol.
+Speak to the CLI of a coding agent through one interface, whichever CLI it is: Claude Code, Codex, or Antigravity.
 
 ## Scope
 
@@ -44,7 +44,6 @@ It speaks to each CLI in two modes: a chat, of many turns, with permissions and 
 | Claude Code | `claude --print`, which reads and writes JSON lines |
 | Codex | `codex app-server` |
 | Antigravity | `agy acp`, the Agent Client Protocol |
-| Any other agent of that protocol | Its program with the arguments of the caller |
 
 Each CLI also has a form for one prompt, which the crate does not use, so that a one-shot run goes as a chat does: Claude Code's print mode takes the prompt as plain text, Codex has `codex exec`, and Antigravity has `agy --print`.
 
@@ -66,7 +65,7 @@ What the agent may do without asking is everything, or what rules decide:
 - **Rules**, and whether the agent may search the web. With no rule, it may do nothing, not even read the files of its folder. A rule names a kind of action, a target if it wants one, and a decision: allow, ask or deny. A rule that has no target covers every action of its kind.
   - **Read** and **write**: a path, which covers that file, or that folder and all it holds. One that has no root starts at the folder of the conversation.
   - **Command**: the first words of a command. A command is covered by its words only when it is plain: words alone, with nothing that a shell reads as an operator, a redirection or an expansion. Any other command is covered only by a rule that has no words, and is asked at least when a rule with words denies or asks, since it may run those words. A command that runs another, such as `env` or `xargs`, is covered by its own first words.
-  - **Fetch**: a domain, which covers its subdomains too. A URL that holds a backslash, a space or a control character is asked, since programs read such a URL in different ways.
+  - **Fetch**: a domain, which covers its subdomains too. A URL that holds a backslash, a space, a control character, multiple `@` in its authority or malformed brackets is asked when a domain rule denies or asks, since programs read such a URL in different ways.
   - **MCP**: a server, or one tool of it.
 - **What decides:** where several rules cover an action, the strictest decides, whatever their order: deny, then ask, then allow. What no rule covers is asked. Looking through a folder counts the rules on what it holds too: a folder that holds a denied file may not be searched. A search of the web is allowed or denied, never asked, since some CLIs cannot ask before one.
 - **Asked:** in a chat the caller answers, and in a one-shot run the session denies. A request names its action: to read a file, to look through a folder, to write files, to run a command, to fetch a URL, to use a tool of an MCP server, or to use another tool of the CLI, by its name. The tool and its input, as the CLI names them, come with it. An answer that allows from now on allows the same action again, for as long as the session lasts. An action that does not name what it acts on, such as the use of another tool of the CLI, is allowed this once.
@@ -79,7 +78,6 @@ How each CLI is set to ask before everything:
 | Claude Code | A rule of its settings that asks before any tool, given for the run. The settings of the working folder are not loaded. | It asks. |
 | Codex | Its policy for a folder that it does not trust, which asks before every command and every change of a file, and its sandbox off, so that what is allowed does all it does. | On or off. |
 | Antigravity | Its strict mode, in a file of its home folder. | A hook, in another file of its home folder, stops each search unless the agent may search. |
-| Any other agent of the protocol | It asks as it is set to. | As it is set to. |
 
 ## The command
 
@@ -94,8 +92,8 @@ agent sign-in agent.toml home=agents/reviewer
 
 The description holds what the library is given, under the same names:
 
-- `cli` is `claude-code`, `codex` or `antigravity`. Or it is `acp`, for a program that the library knows by the Agent Client Protocol alone: `arguments` then hold what makes the program speak it.
-- `program` is the program of that CLI: a name, which is looked for where the system looks for programs, or a path. A path that has no root starts where it is written: at the folder of the file that gives it, or where the command is typed when an operation gives it. Without it, it is the one that the makers of the CLI install, by its name: `claude`, `codex` or `agy`. An agent of the protocol alone has none, and needs it.
+- `cli` is `claude-code`, `codex` or `antigravity`.
+- `program` is the program of that CLI: a name, which is looked for where the system looks for programs, or a path. A path that has no root starts where it is written: at the folder of the file that gives it, or where the command is typed when an operation gives it. Without it, it is the one that the makers of the CLI install, by its name: `claude`, `codex` or `agy`.
 - `arguments` are arguments of the CLI's own, for what the library has no word for. They follow the ones that the library gives.
 - `[env]` holds variables to add to the environment of the command, which the program gets, or to give another value there.
 - `cwd` is the folder the program starts in, which is where the conversation takes place. Without it, that is the folder of the command. One that has no root starts where it is written, as `program` does.
@@ -138,7 +136,6 @@ An errand prints what came of it as one line of JSON: `"signed-in"`, `"signed-ou
 - End a process that has left the process group of the program, which a process does by starting a group or a session of its own.
 - Limit how long a run takes.
 - See what happens in the screen of a CLI, or decide what the agent does there.
-- Know what an agent needs around it when it is known by its protocol alone: the destinations it must reach, where its login is, and what keeps it from updating itself. Nor do an errand on its account: the protocol names no way to sign in from another machine, and no limits of a plan.
 - Change the account of a home by itself, or copy a login from one home to another: Claude Code and Codex replace the token that renews a login each time they renew it, so that two copies log each other out.
 - Keep Antigravity's login in its home folder on a machine that runs a keyring, such as a desktop: it keeps it there, where every home finds the same one. A sandbox has none.
 - Keep the history of a conversation, or list, move or remove the conversations that a CLI keeps. It says which folder holds them, and they are the CLI's: how it lays them out there is not part of what it documents.
@@ -147,7 +144,6 @@ An errand prints what came of it as one line of JSON: `"signed-in"`, `"signed-ou
   - Codex reads and fetches only through commands, so its reads and fetches are asked as commands.
   - Codex runs a tool of an MCP server that says it only reads without asking, unless its settings set that server to ask.
   - Antigravity runs the commands of the hooks that the working folder holds.
-  - An agent known by its protocol alone asks for what it asks for.
 
 ## What it must not know
 
@@ -161,7 +157,6 @@ Sandboxes, or anything of a project that uses it. It is given a choice of CLI an
 - Antigravity speaks version 1 of the Agent Client Protocol, which is a published protocol. The instructions for the agent go in a field of Antigravity's own.
 - Signing in and out are documented commands of each CLI, but for Antigravity's sign-out, which is the one of the protocol. What each prints is not documented: the library takes the first link it prints, and Codex's code, alone on the first line of one word after it. Codex documents its sign-in with a code as beta, and an account turns it on in its security settings on ChatGPT.
 - The limits of a plan come from Claude Code's report of usage in its print mode, which its SDK calls experimental, from two requests of Codex's app server, and from Antigravity's report of usage, whose lines it does not document.
-- Any other agent of that protocol is spoken to with what the protocol names, and nothing else. A model and an effort are the options of a session that the protocol names `model` and `thought_level`: an agent that has none refuses them, and the caller is told. The protocol has no place for instructions, so they are the start of the first message of a new conversation. And no setting that makes an agent ask before everything: its requests are answered by the kind of action and the places that the protocol names.
 - Each of the three keeps its conversations as files, in the folder that the library names, and resumes one by its id from any working folder: with the versions checked on 26 November 2026, each resumed a conversation from another folder than the one it took place in.
 - So the crate comes with a check against the real programs, to run before the binary of a CLI is swapped for another version:
 
@@ -169,7 +164,7 @@ Sandboxes, or anything of a project that uses it. It is given a choice of CLI an
   cargo test --package agent --test contract -- --ignored
   ```
 
-  It needs each CLI installed and signed in, and it uses tokens. It reads each account, and that of a home that is signed out. `AGENT_CLAUDE`, `AGENT_CODEX` and `AGENT_ANTIGRAVITY` name the binaries to check, in place of the ones on the `PATH`, and a test runs one CLI alone when it is named: `claude_code`, `codex` or `antigravity`. `AGENT_ANTIGRAVITY_HOME` names a home folder of Antigravity's own, which holds its login. The test `acp` speaks to Antigravity's program as to an agent that is known by the protocol alone. `AGENT_RECORD` names a folder to keep each exchange in. The other tests replay such exchanges, cut down, at no cost.
+  It needs each CLI installed and signed in, and it uses tokens. It reads each account, and that of a home that is signed out. `AGENT_CLAUDE`, `AGENT_CODEX` and `AGENT_ANTIGRAVITY` name the binaries to check, in place of the ones on the `PATH`, and a test runs one CLI alone when it is named: `claude_code`, `codex` or `antigravity`. `AGENT_ANTIGRAVITY_HOME` names a home folder of Antigravity's own, which holds its login. `AGENT_RECORD` names a folder to keep each exchange in. The other tests replay such exchanges, cut down, at no cost.
 
 ## Requirements
 
