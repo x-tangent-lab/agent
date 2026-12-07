@@ -95,10 +95,7 @@ fn converse(run: &Run) -> Result<u8, Box<dyn Error>> {
 
 /// What could not be done with the program of a run.
 fn failed(run: &Run, error: io::Error) -> String {
-    match run.binary() {
-        Some(program) => format!("{}: {error}", program.display()),
-        None => error.to_string(),
-    }
+    format!("{}: {error}", run.binary().display())
 }
 
 /// The status to end with, which says how the program ended.

@@ -165,28 +165,24 @@ pub(crate) fn seconds(time: &str) -> Option<u64> {
 
 impl Errand {
     /// Prepares an errand on the account of a home folder with this CLI.
-    /// It is `None` for an agent that the library knows by its protocol
-    /// alone, which names no way to sign in from afar or to read the limits
-    /// of a plan.
-    pub fn new(cli: Cli, operation: Operation) -> Option<Errand> {
+    pub fn new(cli: Cli, operation: Operation) -> Errand {
         let way = match cli {
             Cli::ClaudeCode => claude::errand(operation),
             Cli::Codex => codex::errand(operation),
             Cli::Antigravity => antigravity::errand(operation),
-            Cli::Acp => return None,
         };
         let requests = way
             .opening
             .iter()
             .filter_map(|message| message["id"].as_u64());
-        Some(Errand {
+        Errand {
             operation,
             waiting: requests.collect(),
             way,
             heard: Heard::default(),
             unread: Vec::new(),
             link: None,
-        })
+        }
     }
 
     /// The arguments to start the program with. Which binary to start is

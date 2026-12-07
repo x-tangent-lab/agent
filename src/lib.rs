@@ -1,7 +1,6 @@
 #![doc = include_str!("../README.md")]
 
 mod account;
-mod acp;
 mod antigravity;
 mod claude;
 mod codex;
@@ -31,22 +30,16 @@ pub enum Cli {
     Codex,
     /// Google's `agy`.
     Antigravity,
-    /// Any program that speaks the Agent Client Protocol, in its version 1,
-    /// and that the library knows nothing else of. The caller gives the
-    /// arguments that make the program speak it.
-    Acp,
 }
 
 impl Cli {
     /// The name of its program, as its makers install it, which is looked
-    /// for where the system looks for programs. `None` for an agent known
-    /// by its protocol alone.
-    pub fn program(self) -> Option<&'static str> {
+    /// for where the system looks for programs.
+    pub fn program(self) -> &'static str {
         match self {
-            Cli::ClaudeCode => Some("claude"),
-            Cli::Codex => Some("codex"),
-            Cli::Antigravity => Some("agy"),
-            Cli::Acp => None,
+            Cli::ClaudeCode => "claude",
+            Cli::Codex => "codex",
+            Cli::Antigravity => "agy",
         }
     }
 
@@ -60,10 +53,6 @@ impl Cli {
             Cli::ClaudeCode => Ok(claude::options(conversation)),
             Cli::Codex => Ok(codex::screen(conversation)),
             Cli::Antigravity => antigravity::screen(conversation),
-            Cli::Acp => Err(
-                "an agent known by its protocol alone has no screen that the library knows of"
-                    .into(),
-            ),
         }
     }
 
@@ -73,14 +62,12 @@ impl Cli {
             Cli::ClaudeCode => claude::NEEDS,
             Cli::Codex => codex::NEEDS,
             Cli::Antigravity => antigravity::NEEDS,
-            Cli::Acp => acp::NEEDS,
         }
     }
 }
 
 /// What the program of a CLI needs around it to work, whoever starts it and
-/// wherever it runs. It is all empty for a program that the library knows
-/// by its protocol alone, as with [`Cli::Acp`].
+/// wherever it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Needs {
     /// The destinations it must reach when its login is the one of a
@@ -338,7 +325,6 @@ impl Session {
             Cli::ClaudeCode => claude::session(conversation),
             Cli::Codex => codex::session(conversation),
             Cli::Antigravity => antigravity::session(conversation),
-            Cli::Acp => acp::session(conversation),
         };
         Session {
             arguments: setup.arguments,

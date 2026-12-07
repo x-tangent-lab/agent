@@ -33,8 +33,7 @@ pub struct Run {
     pub cli: Cli,
     /// The program of the CLI: a path, or a name that is looked for where
     /// the system looks for programs. `None` is the one that its makers
-    /// install, by its name, which an agent known by its protocol alone does
-    /// not have.
+    /// install, by its name.
     #[cfg_attr(feature = "serde", serde(default))]
     #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::read::program"))]
     pub program: Option<PathBuf>,
@@ -194,7 +193,7 @@ impl Run {
                 let (carrier, group) = given.recv().map_err(io::Error::other)?;
                 carrier.run(group)
             })?;
-        let mut program = self.command(session.arguments())?;
+        let mut program = self.command(session.arguments());
         program
             .args(&self.arguments)
             .stdin(Stdio::piped())
@@ -235,26 +234,20 @@ impl Run {
 
 impl Run {
     /// The program that the run starts: the one it names, or the one of its
-    /// CLI. `None` for an agent known by its protocol alone that names
-    /// none.
-    pub fn binary(&self) -> Option<PathBuf> {
-        let installed = || self.cli.program().map(PathBuf::from);
-        self.program.clone().or_else(installed)
+    /// CLI.
+    pub fn binary(&self) -> PathBuf {
+        self.program
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(self.cli.program()))
     }
 
     /// The program with these arguments, in the folder, the home folder and
     /// the environment of the run, with what keeps it from updating itself.
     /// A home folder that the run names is the one where it keeps all it
     /// keeps.
-    fn command(
-        &self,
-        arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
-    ) -> io::Result<Command> {
+    fn command(&self, arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Command {
         let needs = self.cli.needs();
-        let binary = self.binary().ok_or_else(|| {
-            io::Error::other("an agent known by its protocol alone needs its program")
-        })?;
-        let mut program = Command::new(binary);
+        let mut program = Command::new(self.binary());
         program
             .args(arguments)
             .envs(needs.no_update.iter().copied())
@@ -268,7 +261,7 @@ impl Run {
         if let Some(cwd) = &self.cwd {
             program.current_dir(cwd);
         }
-        Ok(program)
+        program
     }
 
     /// Opens the CLI's own screen in the terminal of the caller, for the
@@ -281,7 +274,7 @@ impl Run {
             .cli
             .screen(&self.conversation)
             .map_err(io::Error::other)?;
-        let mut program = self.command(arguments)?;
+        let mut program = self.command(arguments);
         program.args(&self.arguments).status()
     }
 
@@ -291,12 +284,9 @@ impl Run {
     /// program writes on its standard error is read with what it writes on
     /// its standard output.
     pub fn errand(&self, operation: Operation) -> io::Result<Doing> {
-        let Some(errand) = Errand::new(self.cli, operation) else {
-            let none = "has no errand on an account that the library knows of";
-            return Err(io::Error::other(format!("{:?} {none}", self.cli)));
-        };
+        let errand = Errand::new(self.cli, operation);
         let (mut output, written) = pipe()?;
-        let mut program = self.command(errand.arguments())?;
+        let mut program = self.command(errand.arguments());
         program
             .stdin(Stdio::piped())
             .stdout(written.try_clone()?)

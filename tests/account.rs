@@ -7,9 +7,9 @@ use agent::{Cli, Errand, Limit, Link, Operation, Outcome};
 /// An errand that has read these bytes, cut at every place: one byte at a
 /// time and all at once read the same.
 fn read(cli: Cli, operation: Operation, written: &str) -> Errand {
-    let mut whole = Errand::new(cli, operation).unwrap();
+    let mut whole = Errand::new(cli, operation);
     whole.read(written.as_bytes());
-    let mut cut = Errand::new(cli, operation).unwrap();
+    let mut cut = Errand::new(cli, operation);
     for byte in written.as_bytes() {
         cut.read(&[*byte]);
     }
@@ -58,7 +58,7 @@ fn each_cli_says_where_to_sign_in() {
     );
     // The link comes once its code has come too.
     let (shown, code) = codex.split_at(codex.find("   \u{1b}[94m75HG").unwrap());
-    let mut errand = Errand::new(Cli::Codex, Operation::SignIn).unwrap();
+    let mut errand = Errand::new(Cli::Codex, Operation::SignIn);
     errand.read(shown.as_bytes());
     assert_eq!(errand.link(), None);
     errand.read(code.as_bytes());
@@ -136,7 +136,7 @@ fn claude_code_reads_an_account_from_its_report() {
 /// input closes once both are answered.
 #[test]
 fn codex_reads_an_account_from_its_app_server() {
-    let errand = Errand::new(Cli::Codex, Operation::Read).unwrap();
+    let errand = Errand::new(Cli::Codex, Operation::Read);
     assert_eq!(errand.arguments(), ["app-server"]);
     let opening = String::from_utf8(errand.opening()).unwrap();
     assert!(opening.contains(r#""method":"account/read""#));
@@ -211,8 +211,8 @@ fn antigravity_reads_an_account_from_its_lines() {
     let errand = read(Cli::Antigravity, Operation::Read, closed);
     assert_eq!(errand.outcome(false), Ok(Outcome::SignedOut));
 
-    // It signs out with the request of the protocol.
-    let errand = Errand::new(Cli::Antigravity, Operation::SignOut).unwrap();
+    // It signs out with the request of `agy acp`.
+    let errand = Errand::new(Cli::Antigravity, Operation::SignOut);
     assert_eq!(errand.arguments(), ["acp"]);
     assert!(
         String::from_utf8(errand.opening())
@@ -228,11 +228,4 @@ fn antigravity_reads_an_account_from_its_lines() {
     );
     assert_eq!(errand.outcome(true), Ok(Outcome::SignedOut));
     assert!(errand.done_writing());
-}
-
-/// An agent known by its protocol alone has no errand that the library
-/// knows of.
-#[test]
-fn an_agent_of_the_protocol_alone_has_no_errand() {
-    assert!(Errand::new(Cli::Acp, Operation::Read).is_none());
 }
