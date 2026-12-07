@@ -945,6 +945,9 @@ fn signed_out(heard: &Heard, _: bool) -> Result<Outcome, String> {
 /// each limit. For a home that is signed out, the program says that it
 /// needs a sign-in instead: at once, when its input is closed.
 fn read_account(heard: &Heard, _: bool) -> Result<Outcome, String> {
+    if let Some(limits) = json_limits(&heard.lines) {
+        return Ok(Outcome::Limits(limits));
+    }
     let limits: Vec<Limit> = heard.lines.iter().filter_map(|line| limit(line)).collect();
     let asked = |line: &String| line.to_lowercase().contains("authentication required");
     match limits.is_empty() {
@@ -952,6 +955,58 @@ fn read_account(heard: &Heard, _: bool) -> Result<Outcome, String> {
         true if heard.lines.iter().any(asked) => Ok(Outcome::SignedOut),
         true => Err(heard.reason()),
     }
+}
+
+/// Parses structured JSON quota output (such as `agy usage --json`), if
+/// present in the program's output.
+fn json_limits(lines: &[String]) -> Option<Vec<Limit>> {
+    let joined = lines.join("\n");
+    let parsed: Value = serde_json::from_str(joined.trim()).ok()?;
+    let entries = parsed
+        .as_array()
+        .or_else(|| parsed["limits"].as_array())
+        .or_else(|| parsed["quotas"].as_array())?;
+    let limits: Vec<Limit> = entries
+        .iter()
+        .filter_map(|entry| {
+            let used = entry["used"]
+                .as_f64()
+                .or_else(|| entry["remainingFraction"].as_f64().map(|r| 1.0 - r))
+                .or_else(|| {
+                    entry["remainingPercent"]
+                        .as_f64()
+                        .map(|p| (100.0 - p) / 100.0)
+                })?;
+            let covers = ["covers", "model", "label", "group"]
+                .into_iter()
+                .find_map(|f| {
+                    entry[f]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                });
+            let window_minutes = entry["windowMinutes"]
+                .as_u64()
+                .or_else(|| entry["window_minutes"].as_u64());
+            let resets_at = entry["resetsAt"]
+                .as_u64()
+                .or_else(|| entry["resets_at"].as_u64())
+                .or_else(|| {
+                    entry["resetsAt"]
+                        .as_str()
+                        .or_else(|| entry["resetTime"].as_str())
+                        .and_then(account::seconds)
+                        .filter(|&s| s > 0)
+                });
+            Some(Limit {
+                covers,
+                window_minutes,
+                used: used.clamp(0.0, 1.0),
+                resets_at,
+            })
+        })
+        .collect();
+    (!limits.is_empty()).then_some(limits)
 }
 
 /// One limit of the plan, from its line: the models it covers, its window,

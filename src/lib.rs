@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-pub use crate::account::{Errand, Link, Operation, Outcome};
+pub use crate::account::{API_KEY_WARNING, AuthMode, CliStatus, Errand, Link, Operation, Outcome};
 pub use crate::models::{ModelInfo, Models};
 pub use crate::rules::{Action, Covers, Permissions, Rule, Ruling};
 #[cfg(feature = "run")]

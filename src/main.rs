@@ -56,6 +56,8 @@ enum Subcommand {
     Run,
     /// Open the CLI's own terminal screen for the conversation.
     Terminal,
+    /// Check CLI installation, version, and authentication mode.
+    Status,
     /// List available models and supported reasoning effort levels.
     Models,
     /// Sign in the account of the home folder.
@@ -534,6 +536,7 @@ fn main() -> ExitCode {
             .terminal()
             .map(status)
             .map_err(|error| failed(&run, error).into()),
+        Subcommand::Status => print_json(&run.status()),
         Subcommand::Models => list_models(&run),
         Subcommand::SignIn => errand(&run, Operation::SignIn),
         Subcommand::Account => errand(&run, Operation::Read),
@@ -546,14 +549,17 @@ fn main() -> ExitCode {
     }))
 }
 
+/// Serializes a value as a single JSON line on stdout.
+fn print_json(value: &impl serde::Serialize) -> Result<u8, Box<dyn Error>> {
+    let mut printed = io::stdout().lock();
+    writeln!(printed, "{}", serde_json::to_string(value)?)?;
+    Ok(exit::OK)
+}
+
 /// Queries the models available from the CLI and prints them as a line of JSON.
 fn list_models(run: &Run) -> Result<u8, Box<dyn Error>> {
     match run.models() {
-        Ok(models) => {
-            let mut printed = io::stdout().lock();
-            writeln!(printed, "{}", serde_json::to_string(&models)?)?;
-            Ok(exit::OK)
-        }
+        Ok(models) => print_json(&models),
         Err(AgentError::ErrandFailed(reason)) => {
             eprintln!("agent: {reason}");
             Ok(exit::ERROR)

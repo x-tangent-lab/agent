@@ -437,6 +437,20 @@ fn public_types_round_trip_through_pure_serde() {
         serde_json::from_str::<agent::ModelInfo>(&serde_json::to_string(&model).unwrap()).unwrap(),
         model
     );
+    let status = agent::CliStatus {
+        cli: Cli::ClaudeCode,
+        program: "claude".into(),
+        installed: true,
+        version: Some("2.1.337 (Claude Code)".into()),
+        auth: agent::AuthMode::ApiKey {
+            source: Some("ANTHROPIC_API_KEY".into()),
+            warning: agent::API_KEY_WARNING.into(),
+        },
+    };
+    assert_eq!(
+        serde_json::from_str::<agent::CliStatus>(&serde_json::to_string(&status).unwrap()).unwrap(),
+        status
+    );
     for stream in [
         agent::Stream::Blocks,
         agent::Stream::Deltas,

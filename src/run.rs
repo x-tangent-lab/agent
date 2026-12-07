@@ -15,6 +15,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::{env, fs, io};
 
+use crate::account::{API_KEY_WARNING, AuthMode, CliStatus, plain};
 use crate::os;
 use crate::{
     Cli, Conversation, Decision, Errand, Error, Event, Link, Message, Mode, ModelInfo, Models,
@@ -266,6 +267,74 @@ impl Run {
             probe.done_writing()
         })?;
         probe.outcome(succeeded)
+    }
+
+    /// Probes whether the CLI binary is installed, its `--version` line, and
+    /// its detected authentication mode (subscription first; API key allowed
+    /// with a discouragement warning). Runs offline without spending tokens or
+    /// reading credential contents.
+    pub fn status(&self) -> CliStatus {
+        let program = self.binary();
+        let mut output = Vec::new();
+        let ran = os::run_short(self.command(["--version"]), Vec::new(), true, |bytes| {
+            output.extend_from_slice(bytes);
+            true
+        });
+        let (installed, version) = match ran {
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&output);
+                let line = text
+                    .lines()
+                    .map(|l| plain(l.trim_end_matches('\r')))
+                    .map(|l| l.trim().to_owned())
+                    .find(|l| !l.is_empty());
+                (true, line)
+            }
+            Err(_) => (false, None),
+        };
+        let auth = self.detect_auth();
+        CliStatus {
+            cli: self.cli,
+            program,
+            installed,
+            version,
+            auth,
+        }
+    }
+
+    /// Effective home folder for this run: explicit `home`, or the process's
+    /// `HOME` / `USERPROFILE`.
+    pub(crate) fn effective_home(&self) -> Option<PathBuf> {
+        self.home.clone().or_else(|| {
+            env::var_os("HOME")
+                .or_else(|| env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+        })
+    }
+
+    /// Detects the active authentication mode without reading any secret
+    /// values: checks API-key environment variables (which override
+    /// subscriptions in each CLI), then the subscription login file on disk.
+    fn detect_auth(&self) -> AuthMode {
+        let needs = self.cli.needs();
+        for &var in needs.api_key_env {
+            let active = match self.env.get(var) {
+                Some(val) => !val.is_empty(),
+                None => env::var_os(var).is_some_and(|val| !val.is_empty()),
+            };
+            if active {
+                return AuthMode::ApiKey {
+                    source: Some(var.to_owned()),
+                    warning: API_KEY_WARNING.to_owned(),
+                };
+            }
+        }
+        if let Some(home) = self.effective_home()
+            && home.join(needs.login).exists()
+        {
+            return AuthMode::Subscription;
+        }
+        AuthMode::SignedOut
     }
 }
 

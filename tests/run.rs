@@ -2,10 +2,10 @@
 //! has to get right, whatever the program does. No test here needs a login
 //! or uses a token.
 
-use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
+use std::{env, fs};
 
 use agent::{Action, Cli, Conversation, Decision, End, Event, Operation, Outcome, Request, Run};
 
@@ -244,4 +244,61 @@ fn polling_events_without_blocking_reports_idle_then_events_then_end() {
     assert!(saw_ended);
     assert_eq!(running.try_next(), Err(TryRecvError::Disconnected));
     assert!(running.ended().unwrap().success());
+}
+
+/// `Run::status` reports missing binaries, `--version` output for installed
+/// binaries, and distinguishes signed-out, subscription, and discouraged API
+/// key modes without reading credential contents.
+#[test]
+fn status_reports_installation_version_and_auth_modes() {
+    let dir = env::temp_dir().join(format!("agent-status-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    // Missing binary in an empty home -> not installed, signed out.
+    let mut missing = Run::new(Cli::ClaudeCode);
+    missing.program = Some(dir.join("no-such-binary"));
+    missing.home = Some(dir.clone());
+    missing
+        .env
+        .insert("ANTHROPIC_API_KEY".into(), String::new());
+    let st = missing.status();
+    assert!(!st.installed);
+    assert_eq!(st.version, None);
+    assert_eq!(st.auth, agent::AuthMode::SignedOut);
+
+    // Creating the subscription login file switches auth to Subscription.
+    let login = dir.join(Cli::ClaudeCode.needs().login);
+    fs::create_dir_all(login.parent().unwrap()).unwrap();
+    fs::write(&login, "{}").unwrap();
+    let st = missing.status();
+    assert_eq!(st.auth, agent::AuthMode::Subscription);
+
+    // An active API key overrides subscription and carries the discouragement warning.
+    missing
+        .env
+        .insert("ANTHROPIC_API_KEY".into(), "sk-test".into());
+    let st = missing.status();
+    assert_eq!(
+        st.auth,
+        agent::AuthMode::ApiKey {
+            source: Some("ANTHROPIC_API_KEY".into()),
+            warning: agent::API_KEY_WARNING.into(),
+        }
+    );
+
+    // An existing binary (`echo` on Unix) is reported installed with its version line.
+    #[cfg(unix)]
+    {
+        let mut present = Run::new(Cli::Codex);
+        present.program = Some(PathBuf::from("echo"));
+        present.home = Some(dir.clone());
+        present.env.insert("OPENAI_API_KEY".into(), String::new());
+        let st = present.status();
+        assert!(st.installed);
+        assert!(st.version.as_deref().is_some_and(|v| !v.is_empty()));
+        assert_eq!(st.auth, agent::AuthMode::SignedOut);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
 }

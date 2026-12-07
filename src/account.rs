@@ -4,10 +4,56 @@
 //! errand speaks to and reads.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use serde_json::Value;
 
 use crate::{Cli, Error, Limit, antigravity, claude, codex};
+
+/// Warning shown when a CLI is authenticated via a pay-as-you-go API key
+/// instead of a subscription login.
+pub const API_KEY_WARNING: &str = "Using an API key instead of a subscription login is discouraged \
+    because pay-as-you-go API billing typically costs more than a subscription.";
+
+/// How a CLI is authenticated.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum AuthMode {
+    /// Authenticated with a subscription login (recommended).
+    Subscription,
+    /// Authenticated with a pay-as-you-go API key (allowed, but discouraged).
+    ApiKey {
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        source: Option<String>,
+        warning: String,
+    },
+    /// Not signed in.
+    SignedOut,
+}
+
+/// Installation, version, and authentication status of a CLI binary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CliStatus {
+    pub cli: Cli,
+    /// Program path or binary name checked.
+    pub program: PathBuf,
+    /// Whether the binary could be invoked.
+    pub installed: bool,
+    /// First non-empty line reported by `<program> --version`, when installed.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub version: Option<String>,
+    /// Detected authentication mode (subscription preferred over API key).
+    pub auth: AuthMode,
+}
 
 /// What is done with the account of a home folder.
 #[non_exhaustive]
@@ -44,8 +90,18 @@ pub enum Outcome {
     SignedIn,
     /// The home is signed out.
     SignedOut,
-    /// The home is signed in, and these are the limits of its plan.
+    /// The home is signed in with a subscription, and these are the limits of
+    /// its plan.
     Limits(Vec<Limit>),
+    /// Authenticated with a pay-as-you-go API key (allowed, but discouraged).
+    ApiKey {
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        source: Option<String>,
+        warning: String,
+    },
 }
 
 /// One errand on the account of a home folder, from the side of whoever

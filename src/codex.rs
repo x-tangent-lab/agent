@@ -161,8 +161,15 @@ pub(crate) fn errand(operation: Operation) -> Way {
 
 /// The account that the app server read, and the limits of its plan.
 fn read_account(heard: &Heard, _: bool) -> Result<Outcome, String> {
-    if heard.answer(ACCOUNT)?["account"].is_null() {
+    let account = &heard.answer(ACCOUNT)?["account"];
+    if account.is_null() {
         return Ok(Outcome::SignedOut);
+    }
+    if text(account, "type") == "apiKey" {
+        return Ok(Outcome::ApiKey {
+            source: Some("OPENAI_API_KEY".to_owned()),
+            warning: account::API_KEY_WARNING.to_owned(),
+        });
     }
     let reported = heard.answer(LIMITS)?;
     let each = reported["rateLimitsByLimitId"].as_object();
