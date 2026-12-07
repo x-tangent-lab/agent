@@ -83,6 +83,10 @@ pub enum Request {
     },
     /// Stop the turn, which then ends as interrupted.
     Interrupt,
+    /// Switch the model for subsequent turns of a chat.
+    SetModel(String),
+    /// Switch the reasoning effort level for subsequent turns of a chat.
+    SetEffort(String),
 }
 
 /// What the caller of a chat speaks to the agent through.

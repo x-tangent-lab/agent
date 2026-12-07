@@ -156,6 +156,8 @@ struct Streaming {
     interrupted: bool,
     /// How many interrupts were sent: each request needs an id of its own.
     interrupts: u64,
+    /// Counter for outgoing mid-chat control requests (`set_model`, effort).
+    controls: u64,
     /// The primary model reported by init or assistant messages, used to pick
     /// the right `modelUsage` entry for context window reporting.
     model: Option<String>,
@@ -241,6 +243,24 @@ impl Chat for Streaming {
             "type": "control_request",
             "request_id": format!("interrupt-{}", self.interrupts),
             "request": {"subtype": "interrupt"},
+        })]
+    }
+
+    fn set_model(&mut self, model: &str) -> Vec<Value> {
+        self.controls += 1;
+        vec![json!({
+            "type": "control_request",
+            "request_id": format!("model-{}", self.controls),
+            "request": {"subtype": "set_model", "model": model},
+        })]
+    }
+
+    fn set_effort(&mut self, effort: &str) -> Vec<Value> {
+        self.controls += 1;
+        vec![json!({
+            "type": "control_request",
+            "request_id": format!("effort-{}", self.controls),
+            "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}},
         })]
     }
 

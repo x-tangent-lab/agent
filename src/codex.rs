@@ -33,6 +33,8 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
     let chat = Threaded {
         open: open(conversation),
         output_schema: conversation.output_schema.clone(),
+        model_override: None,
+        effort_override: None,
         thread: None,
         turn: None,
         broken: false,
@@ -231,6 +233,10 @@ struct Threaded {
     open: Value,
     /// Optional JSON Schema constraining each turn's final response.
     output_schema: Option<Value>,
+    /// Model override applied on subsequent `turn/start` requests.
+    model_override: Option<String>,
+    /// Effort override applied on subsequent `turn/start` requests.
+    effort_override: Option<String>,
     /// The thread, once it is open.
     thread: Option<String>,
     /// The turn that runs.
@@ -270,6 +276,12 @@ impl Threaded {
             })
             .collect();
         let mut params = json!({"threadId": thread, "input": input});
+        if let Some(model) = &self.model_override {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = &self.effort_override {
+            params["effort"] = json!(effort);
+        }
         if let Some(schema) = &self.output_schema {
             params["outputSchema"] = schema.clone();
         }
@@ -568,6 +580,16 @@ impl Chat for Threaded {
                 Vec::new()
             }
         }
+    }
+
+    fn set_model(&mut self, model: &str) -> Vec<Value> {
+        self.model_override = Some(model.to_owned());
+        Vec::new()
+    }
+
+    fn set_effort(&mut self, effort: &str) -> Vec<Value> {
+        self.effort_override = Some(effort.to_owned());
+        Vec::new()
     }
 
     fn read(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>) {

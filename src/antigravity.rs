@@ -260,8 +260,10 @@ fn request(id: u64, method: &str, params: Value) -> Value {
 enum Sent {
     Initialize,
     Open,
-    /// One setting of the session.
+    /// One initial setting of the session.
     Setting,
+    /// A mid-chat config change (`model` or `thought_level`).
+    Change,
     /// A message of the caller, whose answer comes when its turn ends.
     Prompt,
 }
@@ -333,6 +335,25 @@ impl Sessions {
         self.ask(Sent::Prompt, "session/prompt", params)
     }
 
+    /// Requests a config option change on the live session, or updates the
+    /// initial settings list if the session has not opened yet.
+    fn set_option(&mut self, option: &'static str, value: &str) -> Vec<Value> {
+        if self.broken {
+            return Vec::new();
+        }
+        if let Some(session) = self.session.clone() {
+            self.unsettled += 1;
+            let params = json!({"sessionId": session, "configId": option, "value": value});
+            return vec![self.ask(Sent::Change, "session/set_config_option", params)];
+        }
+        if let Some((_, existing)) = self.settings.iter_mut().find(|(k, _)| *k == option) {
+            *existing = value.to_owned();
+        } else {
+            self.settings.push((option, value.to_owned()));
+        }
+        Vec::new()
+    }
+
     /// Sends what waited, if the session now takes messages.
     fn release(&mut self, replies: &mut Vec<Value>) {
         let Some(session) = self.session.clone().filter(|_| self.unsettled == 0) else {
@@ -382,8 +403,8 @@ impl Sessions {
                 self.session = Some(session);
                 self.release(replies);
             }
-            (Some(Sent::Setting), None) => {
-                self.unsettled -= 1;
+            (Some(Sent::Setting | Sent::Change), None) => {
+                self.unsettled = self.unsettled.saturating_sub(1);
                 self.release(replies);
             }
             (Some(Sent::Prompt), None) => {
@@ -400,6 +421,11 @@ impl Sessions {
             (Some(sent), Some(error)) => {
                 match sent {
                     Sent::Prompt => self.ended(events),
+                    Sent::Change => {
+                        self.unsettled = self.unsettled.saturating_sub(1);
+                        self.waiting.clear();
+                        self.interrupt_waits = false;
+                    }
                     // A session that did not open, or is not as the caller
                     // asked, takes no message: the count of what it has
                     // not taken stays above zero.
@@ -612,6 +638,14 @@ impl Chat for Sessions {
                 Vec::new()
             }
         }
+    }
+
+    fn set_model(&mut self, model: &str) -> Vec<Value> {
+        self.set_option("model", model)
+    }
+
+    fn set_effort(&mut self, effort: &str) -> Vec<Value> {
+        self.set_option("thought_level", effort)
     }
 
     fn read(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>) {

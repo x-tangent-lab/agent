@@ -635,6 +635,10 @@ pub(crate) trait Chat {
     ) -> Vec<Value>;
     /// The messages that stop the turn.
     fn interrupt(&mut self) -> Vec<Value>;
+    /// The messages that switch the model mid-conversation, if any.
+    fn set_model(&mut self, model: &str) -> Vec<Value>;
+    /// The messages that switch the reasoning effort mid-conversation, if any.
+    fn set_effort(&mut self, effort: &str) -> Vec<Value>;
     /// Whether a message waits to be sent, or a turn is not over.
     fn busy(&self) -> bool;
     /// Whether the program counts the tokens of each turn, which the
@@ -759,6 +763,26 @@ impl Session {
     pub fn interrupt(&mut self) -> Vec<u8> {
         match self.mode {
             Mode::Chat => lines(&self.chat.interrupt()),
+            Mode::OneShot => Vec::new(),
+        }
+    }
+
+    /// What to write to switch the model for subsequent turns of a chat.
+    /// Returns nothing in a one-shot run, or for a CLI that applies the
+    /// change on the next turn's request.
+    pub fn set_model(&mut self, model: &str) -> Vec<u8> {
+        match self.mode {
+            Mode::Chat => lines(&self.chat.set_model(model)),
+            Mode::OneShot => Vec::new(),
+        }
+    }
+
+    /// What to write to switch the reasoning effort level for subsequent turns
+    /// of a chat. Returns nothing in a one-shot run, or for a CLI that applies
+    /// the change on the next turn's request.
+    pub fn set_effort(&mut self, effort: &str) -> Vec<u8> {
+        match self.mode {
+            Mode::Chat => lines(&self.chat.set_effort(effort)),
             Mode::OneShot => Vec::new(),
         }
     }

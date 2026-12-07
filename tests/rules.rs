@@ -509,5 +509,14 @@ fn public_types_round_trip_through_pure_serde() {
             serde_json::from_str::<Request>(&serde_json::to_string(&send).unwrap()).unwrap(),
             send
         );
+        for req in [
+            Request::SetModel("opus".into()),
+            Request::SetEffort("high".into()),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<Request>(&serde_json::to_string(&req).unwrap()).unwrap(),
+                req
+            );
+        }
     }
 }

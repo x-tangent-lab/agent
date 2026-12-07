@@ -1792,3 +1792,67 @@ fn multimodal_messages_encode_text_and_images_across_clis() {
         ])
     );
 }
+
+/// Switching model and effort mid-chat emits each CLI's native control
+/// request or next-turn override, and is a no-op in one-shot mode.
+#[test]
+fn mid_chat_model_and_effort_switching_works_across_clis() {
+    // Claude Code: control_request `set_model` and `apply_flag_settings`.
+    let mut claude = chat(Cli::ClaudeCode);
+    let m = messages(&claude.set_model("opus"));
+    assert_eq!(m[0]["type"], "control_request");
+    assert_eq!(
+        m[0]["request"],
+        json!({"subtype": "set_model", "model": "opus"})
+    );
+    let e = messages(&claude.set_effort("high"));
+    assert_eq!(
+        e[0]["request"],
+        json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "high"}})
+    );
+    let mut one_shot = Session::new(
+        Cli::ClaudeCode,
+        Mode::OneShot,
+        &Conversation::default(),
+        Path::new(FOLDER),
+    );
+    assert!(one_shot.set_model("opus").is_empty());
+    assert!(one_shot.set_effort("high").is_empty());
+
+    // Codex: applies overrides to subsequent `turn/start` requests.
+    let mut codex = chat(Cli::Codex);
+    codex.opening();
+    read(
+        &mut codex,
+        json!({"id": 1, "result": {"thread": {"id": "t"}}}),
+    );
+    assert!(codex.set_model("gpt-6.2-sol").is_empty());
+    assert!(codex.set_effort("xhigh").is_empty());
+    let turn = messages(&codex.message("go"));
+    assert_eq!(turn[0]["method"], "turn/start");
+    assert_eq!(turn[0]["params"]["model"], "gpt-6.2-sol");
+    assert_eq!(turn[0]["params"]["effort"], "xhigh");
+
+    // Antigravity: sends `session/set_config_option` and holds prompts until settled.
+    let mut agy = chat(Cli::Antigravity);
+    open_antigravity(&mut agy);
+    let change_m = messages(&agy.set_model("gemini-4-neon-high"));
+    let change_e = messages(&agy.set_effort("high"));
+    assert_eq!(change_m[0]["method"], "session/set_config_option");
+    assert_eq!(change_m[0]["params"]["configId"], "model");
+    assert_eq!(change_m[0]["params"]["value"], "gemini-4-neon-high");
+    assert_eq!(change_e[0]["params"]["configId"], "thought_level");
+    assert_eq!(change_e[0]["params"]["value"], "high");
+    // Queued message waits until both changes settle.
+    assert!(agy.message("after switch").is_empty());
+    let (_, r1) = read(
+        &mut agy,
+        json!({"jsonrpc": "2.0", "id": change_m[0]["id"], "result": {}}),
+    );
+    assert!(r1.is_empty());
+    let (_, r2) = read(
+        &mut agy,
+        json!({"jsonrpc": "2.0", "id": change_e[0]["id"], "result": {}}),
+    );
+    assert_eq!(r2[0]["method"], "session/prompt");
+}

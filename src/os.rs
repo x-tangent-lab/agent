@@ -53,6 +53,8 @@ impl Bridge {
                 self.session.reply(&request, answers.as_ref())
             }
             Request::Interrupt => self.session.interrupt(),
+            Request::SetModel(model) => self.session.set_model(&model),
+            Request::SetEffort(effort) => self.session.set_effort(&effort),
         }
     }
 
