@@ -227,4 +227,63 @@ fn arguments_variables_and_a_folder_of_the_description_reach_the_program() {
     let out = String::from_utf8(printed.stdout).unwrap();
     assert!(out.contains("cli = \"claude-code\""), "{out}");
     assert!(out.contains("permissions = \"everything\""), "{out}");
+
+    // Non-exclusive top-level CLI remaps and short flags (`-p`, `-m`, `-e`,
+    // `-r`) map into `[conversation]` while canonical `--conversation.*` flags
+    // and `--unset` by alias continue to work.
+    let remapped = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .args([
+            "run",
+            "--cli=claude-code",
+            "--program=tests/stand-in/claude",
+            "-p",
+            "hello",
+            "-m",
+            "haiku",
+            "-e",
+            "low",
+            "-r",
+            "0b0d",
+            "--fork-session",
+            "--instructions=none",
+            "--stream=both",
+            "--permissions=everything",
+            "--output-schema={\"type\":\"object\"}",
+            "--used.input=12",
+            "--mcp-servers.docs.transport=http",
+            "--mcp-servers.docs.url=https://example.com",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        remapped.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&remapped.stderr)
+    );
+    let remapped_out = String::from_utf8(remapped.stdout).unwrap();
+    assert!(
+        remapped_out.contains(r#"{"usage":{"input":24,"cached":0,"stored":0,"output":3}}"#),
+        "{remapped_out}"
+    );
+
+    let unset_alias = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .args([
+            "run",
+            "cli=codex",
+            "--conversation.model=gpt-5",
+            "--unset",
+            "model",
+            "effort=high",
+            "--print-config",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(unset_alias.status.code(), Some(0));
+    let unset_out = String::from_utf8(unset_alias.stdout).unwrap();
+    assert!(!unset_out.contains("model ="), "{unset_out}");
+    assert!(unset_out.contains("effort = \"high\""), "{unset_out}");
 }

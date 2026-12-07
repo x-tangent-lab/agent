@@ -447,6 +447,7 @@ The description:
 | `[conversation.used]` | Table of `input`, `cached`, `stored` and `output`, each a whole number | Each is 0 | The tokens that a resumed conversation used before, as the last count of its earlier runs said them. |
 
 - A key that is none of these is an error.
+- On the CLI, every `conversation.*` field also has a non-exclusive top-level alias via `clic` `remap(...)` (`--resume`/`-r`, `--fork-session` to avoid colliding with `sessions fork`, `--instructions`, `--model`/`-m`, `--effort`/`-e`, `--stream`, `--mcp-servers`, `--output-schema`, `--permissions`, and `--used`), and `--prompt` has short flag `-p`. Canonical `--conversation.*` flags, `[conversation]` config tables, and `AGENT_CONVERSATION__*` environment variables remain unchanged.
 - A `program` that holds no `/` is a name. Any other is a path.
 - A path of `program`, `cwd` or `home` that has no root starts where it is written: at the folder of the file that gives it, or where the command is typed when an operation gives it.
 - A path of a rule stays as it is written, since it starts at the folder of the conversation.
