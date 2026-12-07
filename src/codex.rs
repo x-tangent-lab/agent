@@ -1,7 +1,7 @@
 //! Codex: its app server, `codex app-server`, the JSON-RPC messages of a
 //! chat there, one per line, and the actions its requests stand for.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::mem::take;
 use std::path::PathBuf;
 
@@ -12,7 +12,7 @@ use crate::json::text;
 use crate::rules::plain;
 use crate::{
     Action, Chat, Context, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Plan,
-    Setup, Step, Usage, step_status,
+    Question, QuestionOption, Setup, Step, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -41,6 +41,7 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
         sent: HashMap::new(),
         next: OPEN + 1,
         asked: HashMap::new(),
+        questions: HashMap::new(),
         items: Items::default(),
     };
     Setup {
@@ -213,6 +214,8 @@ struct Threaded {
     /// The server's requests for a permission that wait for an answer, by
     /// the text of their id: the id, the method and the parameters.
     asked: HashMap<String, (Value, String, Value)>,
+    /// The server's `item/tool/requestUserInput` requests waiting for a reply.
+    questions: HashMap<String, Value>,
     items: Items,
 }
 
@@ -288,6 +291,7 @@ impl Threaded {
             "turn/completed" => {
                 self.turn = None;
                 self.asked.clear();
+                self.questions.clear();
                 let turn = &params["turn"];
                 events.push(Event::Ended(match text(turn, "status") {
                     "completed" => End::Done,
@@ -343,7 +347,9 @@ impl Threaded {
             }
             // The server no longer waits for this answer.
             "serverRequest/resolved" => {
-                self.asked.remove(&params["requestId"].to_string());
+                let id = params["requestId"].to_string();
+                self.asked.remove(&id);
+                self.questions.remove(&id);
                 false
             }
             _ => false,
@@ -353,10 +359,18 @@ impl Threaded {
         }
     }
 
-    /// Reads a request of the server: one for a permission, which names its
-    /// action, or one that is refused at once.
+    /// Reads a request of the server: one for a permission or user input,
+    /// or one that is refused at once.
     fn hear_request(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>) {
         let (id, method, params) = (&message["id"], text(message, "method"), &message["params"]);
+        if method == "item/tool/requestUserInput" {
+            self.questions.insert(id.to_string(), id.clone());
+            events.push(Event::Question {
+                id: id.to_string(),
+                questions: questions_from_params(params),
+            });
+            return;
+        }
         let action = match method {
             "item/commandExecution/requestApproval" => match text(params, "kind") {
                 // Input for a program that a command started, which does
@@ -463,6 +477,22 @@ impl Chat for Threaded {
             _ => json!({"decision": "decline"}),
         };
         vec![json!({"id": id, "result": result})]
+    }
+
+    fn reply(
+        &mut self,
+        request: &str,
+        answers: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> Vec<Value> {
+        let Some(id) = self.questions.remove(request) else {
+            return Vec::new();
+        };
+        let mapped: serde_json::Map<String, Value> = answers
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.clone(), json!({"answers": v})))
+            .collect();
+        vec![json!({"id": id, "result": {"answers": mapped}})]
     }
 
     fn busy(&self) -> bool {
@@ -580,6 +610,37 @@ impl Items {
         item.map(|item| text(item, "tool").to_owned())
             .unwrap_or_default()
     }
+}
+
+/// Questions parsed from Codex's `item/tool/requestUserInput` params.
+fn questions_from_params(params: &Value) -> Vec<Question> {
+    params["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|q| Question {
+            id: text(q, "id").to_owned(),
+            header: q["header"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            prompt: text(q, "question").to_owned(),
+            options: q["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|opt| QuestionOption {
+                    label: text(opt, "label").to_owned(),
+                    description: opt["description"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                })
+                .collect(),
+            multi_select: false,
+            secret: q["isSecret"].as_bool().unwrap_or(false),
+        })
+        .collect()
 }
 
 /// The files that a `fileChange` item touches.

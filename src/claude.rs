@@ -1,7 +1,7 @@
 //! Claude Code: the arguments of its print mode, the JSON lines it reads
 //! and writes there, and the actions its tools stand for.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -10,7 +10,7 @@ use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
     Action, Chat, Context, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Plan,
-    Setup, Step, Stream, Usage, step_status,
+    Question, QuestionOption, Setup, Step, Stream, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -108,6 +108,8 @@ struct Streaming {
     /// The input of each request for a permission that waits for its
     /// answer, by its id: allowing it gives that input back.
     asked: HashMap<String, Value>,
+    /// The input of each `AskUserQuestion` request waiting for a reply, by id.
+    questions: HashMap<String, Value>,
     /// How many messages were sent whose turn has not ended.
     working: u32,
     /// Whether the turn that runs was interrupted.
@@ -145,6 +147,33 @@ impl Chat for Streaming {
         })]
     }
 
+    fn reply(
+        &mut self,
+        request: &str,
+        answers: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> Vec<Value> {
+        let Some(mut input) = self.questions.remove(request) else {
+            return Vec::new();
+        };
+        let response = match answers {
+            Some(answers) => {
+                let mapped: serde_json::Map<String, Value> = answers
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Value::String(v.join(", "))))
+                    .collect();
+                if let Some(obj) = input.as_object_mut() {
+                    obj.insert("answers".to_owned(), Value::Object(mapped));
+                }
+                json!({"behavior": "allow", "updatedInput": input})
+            }
+            None => json!({"behavior": "deny", "message": "The user declined to answer."}),
+        };
+        vec![json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": request, "response": response},
+        })]
+    }
+
     fn busy(&self) -> bool {
         self.working > 0
     }
@@ -170,6 +199,14 @@ impl Chat for Streaming {
                 let request = &message["request"];
                 if text(request, "subtype") == "can_use_tool" {
                     let (tool, input) = (text(request, "tool_name"), &request["input"]);
+                    if tool == "AskUserQuestion" {
+                        self.questions.insert(id.to_owned(), input.clone());
+                        events.push(Event::Question {
+                            id: id.to_owned(),
+                            questions: questions_from_input(input),
+                        });
+                        return;
+                    }
                     self.asked.insert(id.to_owned(), input.clone());
                     match action(tool, input) {
                         Some(action) => events.push(Event::Permission {
@@ -194,6 +231,7 @@ impl Chat for Streaming {
             // The program no longer waits for this answer.
             "control_cancel_request" => {
                 self.asked.remove(id);
+                self.questions.remove(id);
                 events.push(Event::Other(message.clone()));
             }
             kind => {
@@ -202,6 +240,7 @@ impl Chat for Streaming {
                     self.working = self.working.saturating_sub(1);
                     self.interrupted = false;
                     self.asked.clear();
+                    self.questions.clear();
                 }
             }
         }
@@ -311,6 +350,46 @@ fn hear(message: &Value, interrupted: bool, model: &mut Option<String>, events: 
         }
         _ => events.push(Event::Other(message.clone())),
     }
+}
+
+/// Questions built from Claude Code's `AskUserQuestion` tool input.
+fn questions_from_input(input: &Value) -> Vec<Question> {
+    input["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|q| {
+            let prompt = text(q, "question").to_owned();
+            let id = match text(q, "id") {
+                "" => prompt.clone(),
+                id => id.to_owned(),
+            };
+            let header = q["header"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let options = q["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|opt| QuestionOption {
+                    label: text(opt, "label").to_owned(),
+                    description: opt["description"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                })
+                .collect();
+            Question {
+                id,
+                header,
+                prompt,
+                options,
+                multi_select: q["multiSelect"].as_bool().unwrap_or(false),
+                secret: false,
+            }
+        })
+        .collect()
 }
 
 /// A plan built from Claude Code's `TodoWrite` tool input.

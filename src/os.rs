@@ -5,12 +5,93 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::mpsc::Sender;
+
+use crate::{Decision, Event, Request, Session};
 
 /// Sets the program's home folder in its environment.
 pub(crate) fn set_home(command: &mut Command, home: &Path) {
     command.env("HOME", home);
     #[cfg(windows)]
     command.env("USERPROFILE", home);
+}
+
+/// Shared session state for carrier loops on every platform: dispatches
+/// caller requests, tracks pending permissions and questions, and
+/// auto-denies or declines anything left unanswered once the speaker leaves.
+struct Bridge {
+    session: Session,
+    over: bool,
+    asking: Vec<String>,
+    questioning: Vec<String>,
+}
+
+impl Bridge {
+    fn new(session: Session, interactive: bool) -> Self {
+        Self {
+            session,
+            over: !interactive,
+            asking: Vec::new(),
+            questioning: Vec::new(),
+        }
+    }
+
+    fn should_close_input(&self) -> bool {
+        (self.over && !self.session.busy()) || self.session.done_writing()
+    }
+
+    fn handle_request(&mut self, request: Request) -> Vec<u8> {
+        match request {
+            Request::Message(text) => self.session.message(&text),
+            Request::Answer { request, decision } => {
+                self.asking.retain(|waiting| *waiting != request);
+                self.session.answer(&request, decision)
+            }
+            Request::Reply { request, answers } => {
+                self.questioning.retain(|waiting| *waiting != request);
+                self.session.reply(&request, answers.as_ref())
+            }
+            Request::Interrupt => self.session.interrupt(),
+        }
+    }
+
+    fn speaker_gone(&mut self) -> Vec<u8> {
+        self.over = true;
+        let mut bytes = Vec::new();
+        for request in std::mem::take(&mut self.asking) {
+            bytes.extend(self.session.answer(&request, Decision::Deny));
+        }
+        for request in std::mem::take(&mut self.questioning) {
+            bytes.extend(self.session.reply(&request, None));
+        }
+        bytes
+    }
+
+    fn read_output(&mut self, data: &[u8], events: &Sender<Event>) -> Vec<u8> {
+        let reading = self.session.read(data);
+        let mut reply = reading.reply;
+        for event in reading.events {
+            match &event {
+                Event::Permission { id, .. } if self.over => {
+                    reply.extend(self.session.answer(id, Decision::Deny));
+                    continue;
+                }
+                Event::Permission { id, .. } => self.asking.push(id.clone()),
+                Event::Question { id, .. } if self.over => {
+                    reply.extend(self.session.reply(id, None));
+                    continue;
+                }
+                Event::Question { id, .. } => self.questioning.push(id.clone()),
+                Event::Ended(_) => {
+                    self.asking.clear();
+                    self.questioning.clear();
+                }
+                _ => {}
+            }
+            let _ = events.send(event);
+        }
+        reply
+    }
 }
 
 #[cfg(unix)]
@@ -33,7 +114,8 @@ mod unix {
     use rustix::io::Errno;
     use rustix::process::{Pid, Signal, kill_process_group};
 
-    use crate::{Decision, Errand, Error, Event, Link, Outcome, Request, Session};
+    use super::Bridge;
+    use crate::{Errand, Error, Event, Link, Outcome, Request, Session};
 
     /// Notifies the carrier thread that a request waits; dropping it signals
     /// that the chat has ended.
@@ -202,14 +284,12 @@ mod unix {
             }
         };
         let carried = Carrier {
-            session,
+            bridge: Bridge::new(session, interactive),
             ended,
             input: Some(input),
             output: Some(output),
             unwritten,
             asked: interactive.then_some((woken, asked)),
-            over: false,
-            asking: Vec::new(),
             buffer: vec![0; 64 * 1024],
             stopped,
             events,
@@ -387,14 +467,12 @@ mod unix {
     }
 
     struct Carrier {
-        session: Session,
+        bridge: Bridge,
         ended: ExitWatcher,
         input: Option<ChildStdin>,
         output: Option<ChildStdout>,
         unwritten: Vec<u8>,
         asked: Option<(PipeReader, Receiver<Request>)>,
-        over: bool,
-        asking: Vec<String>,
         buffer: Vec<u8>,
         stopped: PipeReader,
         events: Sender<Event>,
@@ -417,8 +495,7 @@ mod unix {
 
         fn carry(&mut self) {
             loop {
-                let ended = self.over && !self.session.busy();
-                if self.unwritten.is_empty() && (ended || self.session.done_writing()) {
+                if self.unwritten.is_empty() && self.bridge.should_close_input() {
                     self.input = None;
                 }
                 let ready = self.wait();
@@ -498,22 +575,12 @@ mod unix {
                 }
             };
             for request in asked.try_iter() {
-                let bytes = match request {
-                    Request::Message(text) => self.session.message(&text),
-                    Request::Answer { request, decision } => {
-                        self.asking.retain(|waiting| *waiting != request);
-                        self.session.answer(&request, decision)
-                    }
-                    Request::Interrupt => self.session.interrupt(),
-                };
+                let bytes = self.bridge.handle_request(request);
                 self.give(bytes);
             }
             if over {
-                self.over = true;
-                for request in std::mem::take(&mut self.asking) {
-                    let denial = self.session.answer(&request, Decision::Deny);
-                    self.give(denial);
-                }
+                let cleanup = self.bridge.speaker_gone();
+                self.give(cleanup);
             } else {
                 self.asked = Some((woken, asked));
             }
@@ -545,21 +612,10 @@ mod unix {
                     return false;
                 }
             };
-            let reading = self.session.read(&self.buffer[..length]);
-            self.give(reading.reply);
-            for event in reading.events {
-                match &event {
-                    Event::Permission { id, .. } if self.over => {
-                        let denial = self.session.answer(id, Decision::Deny);
-                        self.give(denial);
-                        continue;
-                    }
-                    Event::Permission { id, .. } => self.asking.push(id.clone()),
-                    Event::Ended(_) => self.asking.clear(),
-                    _ => {}
-                }
-                let _ = self.events.send(event);
-            }
+            let reply = self
+                .bridge
+                .read_output(&self.buffer[..length], &self.events);
+            self.give(reply);
             true
         }
 
@@ -591,7 +647,8 @@ mod windows {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::thread::{self, JoinHandle};
 
-    use crate::{Decision, Errand, Error, Event, Link, Outcome, Request, Session};
+    use super::Bridge;
+    use crate::{Errand, Error, Event, Link, Outcome, Request, Session};
 
     type Handle = *mut c_void;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
@@ -831,8 +888,7 @@ mod windows {
             .name("agent run".into())
             .spawn(move || {
                 let mut writer = Some(write_tx);
-                let mut over = !interactive;
-                let mut asking: Vec<String> = Vec::new();
+                let mut bridge = Bridge::new(session, interactive);
                 let send = |writer: &Option<Sender<Vec<u8>>>, bytes: Vec<u8>| {
                     if !bytes.is_empty()
                         && let Some(tx) = writer
@@ -841,7 +897,7 @@ mod windows {
                     }
                 };
                 loop {
-                    if (over && !session.busy()) || session.done_writing() {
+                    if bridge.should_close_input() {
                         writer = None;
                     }
                     let Ok(signal) = sig_rx.recv() else {
@@ -852,52 +908,20 @@ mod windows {
                         Signal::Wake => {
                             if interactive {
                                 for request in asked.try_iter() {
-                                    let bytes = match request {
-                                        Request::Message(text) => session.message(&text),
-                                        Request::Answer { request, decision } => {
-                                            asking.retain(|waiting| *waiting != request);
-                                            session.answer(&request, decision)
-                                        }
-                                        Request::Interrupt => session.interrupt(),
-                                    };
-                                    send(&writer, bytes);
+                                    send(&writer, bridge.handle_request(request));
                                 }
                             }
                         }
                         Signal::SpeakerGone => {
                             if interactive {
                                 for request in asked.try_iter() {
-                                    let bytes = match request {
-                                        Request::Message(text) => session.message(&text),
-                                        Request::Answer { request, decision } => {
-                                            asking.retain(|waiting| *waiting != request);
-                                            session.answer(&request, decision)
-                                        }
-                                        Request::Interrupt => session.interrupt(),
-                                    };
-                                    send(&writer, bytes);
+                                    send(&writer, bridge.handle_request(request));
                                 }
-                                over = true;
-                                for request in std::mem::take(&mut asking) {
-                                    send(&writer, session.answer(&request, Decision::Deny));
-                                }
+                                send(&writer, bridge.speaker_gone());
                             }
                         }
                         Signal::Output(bytes) => {
-                            let reading = session.read(&bytes);
-                            send(&writer, reading.reply);
-                            for event in reading.events {
-                                match &event {
-                                    Event::Permission { id, .. } if over => {
-                                        send(&writer, session.answer(id, Decision::Deny));
-                                        continue;
-                                    }
-                                    Event::Permission { id, .. } => asking.push(id.clone()),
-                                    Event::Ended(_) => asking.clear(),
-                                    _ => {}
-                                }
-                                let _ = events.send(event);
-                            }
+                            send(&writer, bridge.read_output(&bytes, &events));
                         }
                         Signal::OutputClosed => break,
                     }

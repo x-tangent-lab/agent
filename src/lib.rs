@@ -15,7 +15,7 @@ mod rules;
 #[cfg(feature = "run")]
 mod run;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -260,6 +260,12 @@ pub enum Event {
         tool: String,
         input: Value,
     },
+    /// The agent asks the caller one or more questions and waits for
+    /// [`Session::reply`] with this id.
+    Question {
+        id: String,
+        questions: Vec<Question>,
+    },
     /// The tokens that the conversation used so far, from its start,
     /// earlier runs of its program included.
     Usage(Usage),
@@ -272,6 +278,46 @@ pub enum Event {
     /// A message that has no meaning in these terms, as the program wrote
     /// it. A line that is not JSON comes as a text.
     Other(Value),
+}
+
+/// A question the agent asks the caller, awaiting [`Session::reply`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Question {
+    /// Identifier used as the key in the answers map passed to [`Session::reply`].
+    pub id: String,
+    /// Short label or header for the question, if the CLI gave one.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub header: Option<String>,
+    /// Full question text shown to the user.
+    pub prompt: String,
+    /// Predefined choices; empty when the question expects free-form text.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub options: Vec<QuestionOption>,
+    /// Whether multiple options may be selected.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub multi_select: bool,
+    /// Whether the answer is sensitive (such as a secret or token).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub secret: bool,
+}
+
+/// One selectable option in a [`Question`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct QuestionOption {
+    pub label: String,
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub description: Option<String>,
 }
 
 /// A file edit attached to an [`Event::ToolCall`].
@@ -439,6 +485,8 @@ pub struct Session {
     /// The action of each request that waits for the caller's answer, by
     /// its id.
     asked: HashMap<String, Action>,
+    /// The ids of question requests waiting for the caller's reply.
+    questions: HashSet<String>,
     /// Whether the caller has nothing more to write in a one-shot run.
     done_writing: bool,
     /// The start of a line whose end has not come yet.
@@ -473,6 +521,13 @@ pub(crate) trait Chat {
     /// The messages that answer a request for a permission: they allow it,
     /// or deny it.
     fn answer(&mut self, request: &str, allow: bool) -> Vec<Value>;
+    /// The messages that reply to a question request, or decline it when
+    /// `answers` is `None`.
+    fn reply(
+        &mut self,
+        request: &str,
+        answers: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> Vec<Value>;
     /// The messages that stop the turn.
     fn interrupt(&mut self) -> Vec<Value>;
     /// Whether a message waits to be sent, or a turn is not over.
@@ -505,6 +560,7 @@ impl Session {
             folder: folder.to_owned(),
             allowed: Vec::new(),
             asked: HashMap::new(),
+            questions: HashSet::new(),
             done_writing: false,
             unread: Vec::new(),
             conversation: None,
@@ -560,6 +616,21 @@ impl Session {
             self.allowed.push(action);
         }
         lines(&self.chat.answer(request, decision != Decision::Deny))
+    }
+
+    /// What to write to reply to the questions that an [`Event::Question`]
+    /// carried. Pass `Some(answers)` mapping each question's `id` to its
+    /// selected option(s) or free-form answer(s), or `None` to decline. It is
+    /// nothing when no question with this id waits for a reply.
+    pub fn reply(
+        &mut self,
+        request: &str,
+        answers: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> Vec<u8> {
+        if !self.questions.remove(request) {
+            return Vec::new();
+        }
+        lines(&self.chat.reply(request, answers))
     }
 
     /// Whether a chat has work that is not over: a message that the session
@@ -633,11 +704,21 @@ impl Session {
                 }
                 ruling == Ruling::Ask
             }
+            Event::Question { id, .. } => {
+                if self.mode == Mode::OneShot {
+                    replies.extend(self.chat.reply(id, None));
+                    false
+                } else {
+                    self.questions.insert(id.clone());
+                    true
+                }
+            }
             Event::Ended(_) => {
                 self.done_writing |= self.mode == Mode::OneShot;
                 // The program no longer waits for the answers it asked for
                 // during the turn.
                 self.asked.clear();
+                self.questions.clear();
                 true
             }
             Event::Conversation(id) if id.is_empty() || self.conversation.as_ref() == Some(id) => {

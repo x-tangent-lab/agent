@@ -1,7 +1,7 @@
 //! Antigravity: `agy acp`, the files of its home folder that set it to ask,
 //! the JSON-RPC messages of a chat there, and the actions its tools stand for.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::take;
 use std::path::PathBuf;
 
@@ -11,7 +11,7 @@ use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
     Action, Chat, Context, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Plan,
-    Setup, Step, Usage, step_status,
+    Question, QuestionOption, Setup, Step, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -57,6 +57,7 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
         sent: HashMap::from([(INITIALIZE, Sent::Initialize), (OPEN, Sent::Open)]),
         next: OPEN + 1,
         asked: HashMap::new(),
+        questions: HashMap::new(),
         said: String::new(),
         thought: String::new(),
         tools: HashSet::new(),
@@ -246,6 +247,8 @@ struct Sessions {
     /// The program's requests for a permission that wait for an answer, by
     /// the text of their id: the id, and the options to choose from.
     asked: HashMap<String, (Value, Value)>,
+    /// The program's question or elicitation requests waiting for a reply.
+    questions: HashMap<String, (Value, String)>,
     /// What the agent wrote and has not been given as an event yet: it
     /// comes in pieces, and nothing marks the last one.
     said: String,
@@ -361,6 +364,7 @@ impl Sessions {
         self.running = self.running.saturating_sub(1);
         self.flush(events);
         self.asked.clear();
+        self.questions.clear();
     }
 
     /// Reads something the program tells.
@@ -448,27 +452,39 @@ impl Sessions {
 
     /// Reads a request of the program.
     fn hear_request(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>) {
-        let (id, params) = (&message["id"], &message["params"]);
-        if text(message, "method") == "session/request_permission" {
-            self.flush(events);
-            let call = &params["toolCall"];
-            let Some(action) = action(call) else {
-                replies.push(chosen(id, &params["options"], true));
-                return;
-            };
-            let asked = (id.clone(), params["options"].clone());
-            self.asked.insert(id.to_string(), asked);
-            events.push(Event::Permission {
-                id: id.to_string(),
-                action,
-                tool: tool(call).to_owned(),
-                input: input(call).clone(),
-            });
-        } else {
-            // Without an answer, the program would wait for ever.
-            let error = json!({"code": -32601, "message": "This request is not supported."});
-            replies.push(json!({"jsonrpc": "2.0", "id": id, "error": error}));
-            events.push(Event::Other(message.clone()));
+        let (id, method, params) = (&message["id"], text(message, "method"), &message["params"]);
+        match method {
+            "session/request_permission" => {
+                self.flush(events);
+                let call = &params["toolCall"];
+                let Some(action) = action(call) else {
+                    replies.push(chosen(id, &params["options"], true));
+                    return;
+                };
+                let asked = (id.clone(), params["options"].clone());
+                self.asked.insert(id.to_string(), asked);
+                events.push(Event::Permission {
+                    id: id.to_string(),
+                    action,
+                    tool: tool(call).to_owned(),
+                    input: input(call).clone(),
+                });
+            }
+            "session/ask_question" | "session/request_user_input" | "elicitation/create" => {
+                self.flush(events);
+                self.questions
+                    .insert(id.to_string(), (id.clone(), method.to_owned()));
+                events.push(Event::Question {
+                    id: id.to_string(),
+                    questions: questions_from_params(params),
+                });
+            }
+            _ => {
+                // Without an answer, the program would wait for ever.
+                let error = json!({"code": -32601, "message": "This request is not supported."});
+                replies.push(json!({"jsonrpc": "2.0", "id": id, "error": error}));
+                events.push(Event::Other(message.clone()));
+            }
         }
     }
 }
@@ -493,6 +509,28 @@ impl Chat for Sessions {
             Some((id, options)) => vec![chosen(&id, &options, allow)],
             None => Vec::new(),
         }
+    }
+
+    fn reply(
+        &mut self,
+        request: &str,
+        answers: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> Vec<Value> {
+        let Some((id, method)) = self.questions.remove(request) else {
+            return Vec::new();
+        };
+        let result = if method == "elicitation/create" {
+            match answers {
+                Some(answers) => json!({"action": "accept", "content": answers}),
+                None => json!({"action": "decline"}),
+            }
+        } else {
+            match answers {
+                Some(answers) => json!({"answers": answers}),
+                None => json!({"cancelled": true}),
+            }
+        };
+        vec![json!({"jsonrpc": "2.0", "id": id, "result": result})]
     }
 
     fn busy(&self) -> bool {
@@ -638,6 +676,79 @@ fn diffs(update: &Value) -> Vec<Diff> {
         _ => {}
     }
     found
+}
+
+/// Questions parsed from Antigravity's question or elicitation RPC params.
+fn questions_from_params(params: &Value) -> Vec<Question> {
+    if let Some(list) = params["questions"].as_array() {
+        return list
+            .iter()
+            .enumerate()
+            .map(|(idx, q)| {
+                let prompt = ["question", "prompt", "message"]
+                    .into_iter()
+                    .map(|f| text(q, f))
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_default()
+                    .to_owned();
+                let id = match text(q, "id") {
+                    "" if !prompt.is_empty() => prompt.clone(),
+                    "" => idx.to_string(),
+                    id => id.to_owned(),
+                };
+                let header = q["header"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let options = q["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|opt| match opt.as_str() {
+                        Some(label) => QuestionOption {
+                            label: label.to_owned(),
+                            description: None,
+                        },
+                        None => QuestionOption {
+                            label: text(opt, "label").to_owned(),
+                            description: opt["description"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned),
+                        },
+                    })
+                    .collect();
+                let multi_select = q["is_multi_select"]
+                    .as_bool()
+                    .or_else(|| q["multiSelect"].as_bool())
+                    .unwrap_or(false);
+                let secret = q["isSecret"]
+                    .as_bool()
+                    .or_else(|| q["secret"].as_bool())
+                    .unwrap_or(false);
+                Question {
+                    id,
+                    header,
+                    prompt,
+                    options,
+                    multi_select,
+                    secret,
+                }
+            })
+            .collect();
+    }
+    let message = text(params, "message");
+    if message.is_empty() {
+        return Vec::new();
+    }
+    vec![Question {
+        id: "response".to_owned(),
+        header: None,
+        prompt: message.to_owned(),
+        options: Vec::new(),
+        multi_select: false,
+        secret: false,
+    }]
 }
 
 /// A plan built from Antigravity's `update_steps` tool input.

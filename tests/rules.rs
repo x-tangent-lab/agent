@@ -425,6 +425,20 @@ fn public_types_round_trip_through_pure_serde() {
                 status: agent::StepStatus::InProgress,
             }],
         }),
+        Event::Question {
+            id: "q1".into(),
+            questions: vec![agent::Question {
+                id: "choice".into(),
+                header: Some("Mode".into()),
+                prompt: "Pick one".into(),
+                options: vec![agent::QuestionOption {
+                    label: "Fast".into(),
+                    description: Some("Quick run".into()),
+                }],
+                multi_select: false,
+                secret: false,
+            }],
+        },
         Event::ToolCall {
             id: "t1".into(),
             action: Action::Write(vec!["a.rs".into()]),
@@ -441,6 +455,27 @@ fn public_types_round_trip_through_pure_serde() {
         assert_eq!(
             serde_json::from_str::<Event>(&serde_json::to_string(&event).unwrap()).unwrap(),
             event
+        );
+    }
+    #[cfg(feature = "run")]
+    {
+        use agent::Request;
+        use std::collections::BTreeMap;
+        let reply = Request::Reply {
+            request: "q1".into(),
+            answers: Some(BTreeMap::from([("choice".into(), vec!["Fast".into()])])),
+        };
+        assert_eq!(
+            serde_json::from_str::<Request>(&serde_json::to_string(&reply).unwrap()).unwrap(),
+            reply
+        );
+        let declined: Request = serde_json::from_str(r#"{"reply":{"request":"q1"}}"#).unwrap();
+        assert_eq!(
+            declined,
+            Request::Reply {
+                request: "q1".into(),
+                answers: None,
+            }
         );
     }
 }

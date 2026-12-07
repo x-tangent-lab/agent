@@ -3,11 +3,12 @@
 //! open. The messages are written by hand here, since the real CLIs do not
 //! send them on demand.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use agent::{
     Action, Cli, Context, Conversation, Covers, Decision, Diff, End, Event, Mode, Permissions,
-    Plan, Rule, Ruling, Session, Step, StepStatus, Stream, Usage,
+    Plan, Question, QuestionOption, Rule, Ruling, Session, Step, StepStatus, Stream, Usage,
 };
 use serde_json::{Value, json};
 
@@ -1393,4 +1394,217 @@ fn context_window_and_plans_normalize_across_clis() {
         used: 12_345,
         size: 1_048_576,
     })));
+}
+
+/// Agent questions normalize into `Event::Question` across all three CLIs,
+/// accept replies or declines exactly once, and auto-decline in one-shot mode.
+#[test]
+fn questions_normalize_reply_decline_and_auto_decline_in_one_shot() {
+    // Claude Code: AskUserQuestion.
+    let mut claude = chat(Cli::ClaudeCode);
+    let ask = |id: &str| {
+        json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "AskUserQuestion",
+                "input": {
+                    "questions": [{
+                        "question": "Which target?",
+                        "header": "Target",
+                        "multiSelect": true,
+                        "options": [
+                            {"label": "Linux", "description": "ELF"},
+                            {"label": "macOS", "description": "Mach-O"}
+                        ]
+                    }]
+                }
+            }
+        })
+    };
+    let (events, replies) = read(&mut claude, ask("q1"));
+    assert!(replies.is_empty());
+    assert_eq!(
+        events,
+        [Event::Question {
+            id: "q1".into(),
+            questions: vec![Question {
+                id: "Which target?".into(),
+                header: Some("Target".into()),
+                prompt: "Which target?".into(),
+                options: vec![
+                    QuestionOption {
+                        label: "Linux".into(),
+                        description: Some("ELF".into()),
+                    },
+                    QuestionOption {
+                        label: "macOS".into(),
+                        description: Some("Mach-O".into()),
+                    },
+                ],
+                multi_select: true,
+                secret: false,
+            }],
+        }]
+    );
+    let answers = BTreeMap::from([("Which target?".into(), vec!["Linux".into(), "macOS".into()])]);
+    let reply = messages(&claude.reply("q1", Some(&answers)));
+    assert_eq!(reply[0]["response"]["response"]["behavior"], json!("allow"));
+    assert_eq!(
+        reply[0]["response"]["response"]["updatedInput"]["answers"]["Which target?"],
+        json!("Linux, macOS")
+    );
+    // Second reply to the same id is ignored.
+    assert!(claude.reply("q1", Some(&answers)).is_empty());
+
+    // Declining sends deny; one-shot auto-declines without emitting Event::Question.
+    read(&mut claude, ask("q2"));
+    let declined = messages(&claude.reply("q2", None));
+    assert_eq!(
+        declined[0]["response"]["response"]["behavior"],
+        json!("deny")
+    );
+    let mut claude_oneshot = Session::new(
+        Cli::ClaudeCode,
+        Mode::OneShot,
+        &Conversation::default(),
+        Path::new(FOLDER),
+    );
+    let (events, replies) = read(&mut claude_oneshot, ask("q3"));
+    assert!(events.is_empty());
+    assert_eq!(
+        replies[0]["response"]["response"]["behavior"],
+        json!("deny")
+    );
+
+    // Codex: item/tool/requestUserInput.
+    let mut codex = chat(Cli::Codex);
+    codex.opening();
+    let codex_ask = |id: u64| {
+        json!({
+            "id": id,
+            "method": "item/tool/requestUserInput",
+            "params": {
+                "threadId": "t",
+                "turnId": "u",
+                "itemId": "i",
+                "isBlocking": true,
+                "questions": [{
+                    "id": "token",
+                    "header": "Auth",
+                    "question": "Enter token",
+                    "isSecret": true,
+                    "options": [{"label": "Skip", "description": "Continue without"}]
+                }]
+            }
+        })
+    };
+    let (events, replies) = read(&mut codex, codex_ask(10));
+    assert!(replies.is_empty());
+    assert_eq!(
+        events,
+        [Event::Question {
+            id: "10".into(),
+            questions: vec![Question {
+                id: "token".into(),
+                header: Some("Auth".into()),
+                prompt: "Enter token".into(),
+                options: vec![QuestionOption {
+                    label: "Skip".into(),
+                    description: Some("Continue without".into()),
+                }],
+                multi_select: false,
+                secret: true,
+            }],
+        }]
+    );
+    let answers = BTreeMap::from([("token".into(), vec!["Skip".into()])]);
+    assert_eq!(
+        messages(&codex.reply("10", Some(&answers))),
+        [json!({"id": 10, "result": {"answers": {"token": {"answers": ["Skip"]}}}})]
+    );
+    assert!(codex.reply("10", Some(&answers)).is_empty());
+
+    let mut codex_oneshot = Session::new(
+        Cli::Codex,
+        Mode::OneShot,
+        &Conversation::default(),
+        Path::new(FOLDER),
+    );
+    let (events, replies) = read(&mut codex_oneshot, codex_ask(11));
+    assert!(events.is_empty());
+    assert_eq!(replies, [json!({"id": 11, "result": {"answers": {}}})]);
+
+    // Antigravity: session/ask_question and elicitation/create.
+    let mut agy = chat(Cli::Antigravity);
+    open_antigravity(&mut agy);
+    let agy_ask = json!({
+        "jsonrpc": "2.0",
+        "id": 20,
+        "method": "session/ask_question",
+        "params": {
+            "questions": [{
+                "question": "Proceed?",
+                "options": ["Yes", "No"],
+                "is_multi_select": false
+            }]
+        }
+    });
+    let (events, replies) = read(&mut agy, agy_ask);
+    assert!(replies.is_empty());
+    assert_eq!(
+        events,
+        [Event::Question {
+            id: "20".into(),
+            questions: vec![Question {
+                id: "Proceed?".into(),
+                header: None,
+                prompt: "Proceed?".into(),
+                options: vec![
+                    QuestionOption {
+                        label: "Yes".into(),
+                        description: None,
+                    },
+                    QuestionOption {
+                        label: "No".into(),
+                        description: None,
+                    },
+                ],
+                multi_select: false,
+                secret: false,
+            }],
+        }]
+    );
+    let answers = BTreeMap::from([("Proceed?".into(), vec!["Yes".into()])]);
+    assert_eq!(
+        messages(&agy.reply("20", Some(&answers))),
+        [json!({"jsonrpc": "2.0", "id": 20, "result": {"answers": {"Proceed?": ["Yes"]}}})]
+    );
+
+    let elicit = json!({
+        "jsonrpc": "2.0",
+        "id": 21,
+        "method": "elicitation/create",
+        "params": {"message": "Provide API host"}
+    });
+    let (events, _) = read(&mut agy, elicit);
+    assert_eq!(
+        events,
+        [Event::Question {
+            id: "21".into(),
+            questions: vec![Question {
+                id: "response".into(),
+                header: None,
+                prompt: "Provide API host".into(),
+                options: Vec::new(),
+                multi_select: false,
+                secret: false,
+            }],
+        }]
+    );
+    assert_eq!(
+        messages(&agy.reply("21", None)),
+        [json!({"jsonrpc": "2.0", "id": 21, "result": {"action": "decline"}})]
+    );
 }
