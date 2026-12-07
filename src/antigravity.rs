@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
-    Action, Chat, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Setup, Usage,
+    Action, Chat, Context, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Plan,
+    Setup, Step, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -131,9 +132,10 @@ fn action(call: &Value) -> Option<Action> {
         "run_command" => given(&["CommandLine"]).map(Action::Command),
         "read_url" | "read_url_content" => given(&["Url"]).map(Action::Fetch),
         "search_web" => Some(Action::Search(text(raw, "query").to_owned())),
-        // Seeing what was granted, and subagents, whose own tools ask in
-        // their turn.
-        "list_permissions" | "invoke_subagent" | "manage_subagents" | "send_message" => {
+        // Seeing what was granted, updating the checklist, and subagents,
+        // whose own tools ask in their turn.
+        "list_permissions" | "update_steps" | "invoke_subagent" | "manage_subagents"
+        | "send_message" => {
             return None;
         }
         _ => None,
@@ -393,13 +395,19 @@ impl Sessions {
                 if self.tools.insert(id.to_owned()) {
                     let name = tool(update);
                     let action = action(update).unwrap_or_else(|| Action::Other(name.to_owned()));
+                    let raw = input(update);
                     events.push(Event::ToolCall {
                         id: id.to_owned(),
                         action,
                         name: name.to_owned(),
-                        input: input(update).clone(),
+                        input: raw.clone(),
                         diffs: diffs(update),
                     });
+                    if name == "update_steps"
+                        && let Some(plan) = plan_from_steps(raw)
+                    {
+                        events.push(Event::Plan(plan));
+                    }
                 }
                 let status = text(update, "status");
                 if ["completed", "failed"].contains(&status) {
@@ -410,6 +418,29 @@ impl Sessions {
                         failed: status == "failed",
                     });
                 }
+            }
+            "usage_update" => {
+                self.flush(events);
+                if let Some(size) = update["size"].as_u64().filter(|&s| s > 0) {
+                    let used = update["used"].as_u64().unwrap_or(0);
+                    events.push(Event::Context(Context { used, size }));
+                }
+            }
+            "plan" => {
+                self.flush(events);
+                let steps = update["entries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|entry| Step {
+                        description: text(entry, "content").to_owned(),
+                        status: step_status(text(entry, "status")),
+                    })
+                    .collect();
+                events.push(Event::Plan(Plan {
+                    explanation: None,
+                    steps,
+                }));
             }
             _ => events.push(Event::Other(message.clone())),
         }
@@ -607,6 +638,22 @@ fn diffs(update: &Value) -> Vec<Diff> {
         _ => {}
     }
     found
+}
+
+/// A plan built from Antigravity's `update_steps` tool input.
+fn plan_from_steps(raw: &Value) -> Option<Plan> {
+    let steps = raw["steps"].as_array()?;
+    let steps = steps
+        .iter()
+        .map(|step| Step {
+            description: text(step, "title").to_owned(),
+            status: step_status(text(step, "status")),
+        })
+        .collect();
+    Some(Plan {
+        explanation: None,
+        steps,
+    })
 }
 
 /// What the use of a tool gave: the text it shows, or the output it kept.

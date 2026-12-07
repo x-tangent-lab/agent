@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
-    Action, Chat, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Setup, Stream,
-    Usage,
+    Action, Chat, Context, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Plan,
+    Setup, Step, Stream, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -114,6 +114,9 @@ struct Streaming {
     interrupted: bool,
     /// How many interrupts were sent: each request needs an id of its own.
     interrupts: u64,
+    /// The primary model reported by init or assistant messages, used to pick
+    /// the right `modelUsage` entry for context window reporting.
+    model: Option<String>,
 }
 
 impl Chat for Streaming {
@@ -194,7 +197,7 @@ impl Chat for Streaming {
                 events.push(Event::Other(message.clone()));
             }
             kind => {
-                hear(message, self.interrupted, events);
+                hear(message, self.interrupted, &mut self.model, events);
                 if kind == "result" {
                     self.working = self.working.saturating_sub(1);
                     self.interrupted = false;
@@ -207,7 +210,7 @@ impl Chat for Streaming {
 
 /// Reads one message of the program's output. `interrupted` says whether
 /// the caller interrupted the turn it belongs to.
-fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
+fn hear(message: &Value, interrupted: bool, model: &mut Option<String>, events: &mut Vec<Event>) {
     let blocks = || {
         message["message"]["content"]
             .as_array()
@@ -216,6 +219,10 @@ fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
     };
     match text(message, "type") {
         "system" if text(message, "subtype") == "init" => {
+            let m = text(message, "model");
+            if !m.is_empty() {
+                *model = Some(m.to_owned());
+            }
             events.push(Event::Conversation(text(message, "session_id").to_owned()));
         }
         "stream_event" => {
@@ -240,6 +247,10 @@ fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
             }
         }
         "assistant" => {
+            let m = text(&message["message"], "model");
+            if !m.is_empty() {
+                *model = Some(m.to_owned());
+            }
             for block in blocks() {
                 match text(block, "type") {
                     "text" => events.push(Event::Text(text(block, "text").to_owned())),
@@ -259,6 +270,11 @@ fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
                             input: input.clone(),
                             diffs: diffs(name, input),
                         });
+                        if name == "TodoWrite"
+                            && let Some(plan) = plan_from_todos(input)
+                        {
+                            events.push(Event::Plan(plan));
+                        }
                     }
                     _ => {}
                 }
@@ -275,6 +291,9 @@ fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
         }
         "result" => {
             events.push(Event::Usage(usage(message)));
+            if let Some(ctx) = context(message, model.as_deref()) {
+                events.push(Event::Context(ctx));
+            }
             let failed = message["is_error"].as_bool().unwrap_or(false)
                 || text(message, "subtype") != "success";
             events.push(Event::Ended(match (failed, interrupted) {
@@ -292,6 +311,57 @@ fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
         }
         _ => events.push(Event::Other(message.clone())),
     }
+}
+
+/// A plan built from Claude Code's `TodoWrite` tool input.
+fn plan_from_todos(input: &Value) -> Option<Plan> {
+    let todos = input["todos"].as_array()?;
+    let steps = todos
+        .iter()
+        .map(|todo| Step {
+            description: text(todo, "content").to_owned(),
+            status: step_status(text(todo, "status")),
+        })
+        .collect();
+    Some(Plan {
+        explanation: None,
+        steps,
+    })
+}
+
+/// Context window occupancy from a Claude Code `result` message.
+fn context(result: &Value, model: Option<&str>) -> Option<Context> {
+    let models = result["modelUsage"].as_object()?;
+    let size = model
+        .and_then(|name| models.get(name))
+        .and_then(|entry| entry["contextWindow"].as_u64())
+        .filter(|&size| size > 0)
+        .or_else(|| {
+            models
+                .values()
+                .filter_map(|entry| entry["contextWindow"].as_u64())
+                .find(|&size| size > 0)
+        })?;
+    let sum = |counts: &Value| {
+        let count = |field: &str| counts[field].as_u64().unwrap_or(0);
+        count("input_tokens")
+            + count("cache_creation_input_tokens")
+            + count("cache_read_input_tokens")
+    };
+    let last = result["usage"]["iterations"]
+        .as_array()
+        .and_then(|list| list.last());
+    let used = match last {
+        Some(iteration) => sum(iteration),
+        None => {
+            let fallback = sum(&result["usage"]);
+            if fallback == 0 {
+                return None;
+            }
+            fallback
+        }
+    };
+    Some(Context { used, size })
 }
 
 /// File edits carried by a Claude Code tool call, if any.

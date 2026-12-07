@@ -11,7 +11,8 @@ use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::rules::plain;
 use crate::{
-    Action, Chat, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Setup, Usage,
+    Action, Chat, Context, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Plan,
+    Setup, Step, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -315,7 +316,29 @@ impl Threaded {
             }
             "item/reasoning/summaryPartAdded" => true,
             "thread/tokenUsage/updated" => {
-                events.push(usage(&params["tokenUsage"]["total"]));
+                let info = &params["tokenUsage"];
+                events.push(usage(&info["total"]));
+                if let Some(size) = info["modelContextWindow"].as_u64().filter(|&s| s > 0) {
+                    let used = info["last"]["inputTokens"].as_u64().unwrap_or(0);
+                    events.push(Event::Context(Context { used, size }));
+                }
+                true
+            }
+            "turn/plan/updated" => {
+                let explanation = params["explanation"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let steps = params["plan"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|step| Step {
+                        description: text(step, "step").to_owned(),
+                        status: step_status(text(step, "status")),
+                    })
+                    .collect();
+                events.push(Event::Plan(Plan { explanation, steps }));
                 true
             }
             // The server no longer waits for this answer.

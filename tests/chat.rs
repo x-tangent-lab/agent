@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use agent::{
-    Action, Cli, Conversation, Covers, Decision, Diff, End, Event, Mode, Permissions, Rule, Ruling,
-    Session, Stream, Usage,
+    Action, Cli, Context, Conversation, Covers, Decision, Diff, End, Event, Mode, Permissions,
+    Plan, Rule, Ruling, Session, Step, StepStatus, Stream, Usage,
 };
 use serde_json::{Value, json};
 
@@ -1222,4 +1222,175 @@ fn streaming_modes_deliver_blocks_deltas_or_both_across_clis() {
             Event::Ended(End::Done),
         ]
     );
+}
+
+/// Context window occupancy and plan progress updates are normalized into
+/// `Event::Context` and `Event::Plan` across all three CLIs.
+#[test]
+fn context_window_and_plans_normalize_across_clis() {
+    // Claude Code: TodoWrite -> Plan, result -> Context from last iteration + modelUsage.
+    let mut claude = chat(Cli::ClaudeCode);
+    let init =
+        json!({"type": "system", "subtype": "init", "session_id": "s", "model": "claude-haiku"});
+    let todo = json!({
+        "type": "assistant",
+        "message": {
+            "model": "claude-haiku",
+            "content": [{
+                "type": "tool_use",
+                "id": "t1",
+                "name": "TodoWrite",
+                "input": {
+                    "todos": [
+                        {"content": "Read code", "status": "completed"},
+                        {"content": "Edit code", "status": "in_progress"},
+                        {"content": "Run tests", "status": "pending"}
+                    ]
+                }
+            }]
+        }
+    });
+    let result = json!({
+        "type": "result",
+        "subtype": "success",
+        "usage": {
+            "input_tokens": 100,
+            "cache_creation_input_tokens": 500,
+            "cache_read_input_tokens": 2000,
+            "output_tokens": 50,
+            "iterations": [
+                {"input_tokens": 2, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 900}
+            ]
+        },
+        "modelUsage": {
+            "claude-haiku": {"contextWindow": 200_000},
+            "other-subagent": {"contextWindow": 100_000}
+        }
+    });
+    let mut events = Vec::new();
+    for m in [init, todo, result] {
+        events.extend(read(&mut claude, m).0);
+    }
+    assert!(events.contains(&Event::Plan(Plan {
+        explanation: None,
+        steps: vec![
+            Step {
+                description: "Read code".into(),
+                status: StepStatus::Done,
+            },
+            Step {
+                description: "Edit code".into(),
+                status: StepStatus::InProgress,
+            },
+            Step {
+                description: "Run tests".into(),
+                status: StepStatus::Pending,
+            },
+        ],
+    })));
+    assert!(events.contains(&Event::Context(Context {
+        used: 1002,
+        size: 200_000,
+    })));
+
+    // Codex: turn/plan/updated -> Plan, thread/tokenUsage/updated -> Context.
+    let mut codex = chat(Cli::Codex);
+    codex.opening();
+    let plan_msg = json!({
+        "method": "turn/plan/updated",
+        "params": {
+            "explanation": "Finishing up",
+            "plan": [
+                {"step": "Compile", "status": "completed"},
+                {"step": "Verify", "status": "inProgress"}
+            ]
+        }
+    });
+    let usage_msg = json!({
+        "method": "thread/tokenUsage/updated",
+        "params": {
+            "tokenUsage": {
+                "modelContextWindow": 258_400,
+                "last": {"inputTokens": 9_341},
+                "total": {"inputTokens": 18_566, "cachedInputTokens": 9_088, "outputTokens": 110}
+            }
+        }
+    });
+    let mut events = read(&mut codex, plan_msg).0;
+    events.extend(read(&mut codex, usage_msg).0);
+    assert!(events.contains(&Event::Plan(Plan {
+        explanation: Some("Finishing up".into()),
+        steps: vec![
+            Step {
+                description: "Compile".into(),
+                status: StepStatus::Done,
+            },
+            Step {
+                description: "Verify".into(),
+                status: StepStatus::InProgress,
+            },
+        ],
+    })));
+    assert!(events.contains(&Event::Context(Context {
+        used: 9_341,
+        size: 258_400,
+    })));
+
+    // Antigravity: ACP plan update, update_steps tool call, and usage_update.
+    let mut agy = chat(Cli::Antigravity);
+    open_antigravity(&mut agy);
+    let update = |u: Value| json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": u}});
+    let acp_plan = update(json!({
+        "sessionUpdate": "plan",
+        "entries": [
+            {"content": "Step A", "status": "completed"},
+            {"content": "Step B", "status": "skipped"},
+            {"content": "Step C", "status": "failed"}
+        ]
+    }));
+    let steps_tool = update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "u1",
+        "name": "update_steps",
+        "rawInput": {
+            "steps": [{"title": "Ship", "status": "in_progress"}]
+        }
+    }));
+    let ctx_msg = update(json!({
+        "sessionUpdate": "usage_update",
+        "used": 12_345,
+        "size": 1_048_576
+    }));
+    let mut events = Vec::new();
+    for m in [acp_plan, steps_tool, ctx_msg] {
+        events.extend(read(&mut agy, m).0);
+    }
+    assert!(events.contains(&Event::Plan(Plan {
+        explanation: None,
+        steps: vec![
+            Step {
+                description: "Step A".into(),
+                status: StepStatus::Done,
+            },
+            Step {
+                description: "Step B".into(),
+                status: StepStatus::Skipped,
+            },
+            Step {
+                description: "Step C".into(),
+                status: StepStatus::Failed,
+            },
+        ],
+    })));
+    assert!(events.contains(&Event::Plan(Plan {
+        explanation: None,
+        steps: vec![Step {
+            description: "Ship".into(),
+            status: StepStatus::InProgress,
+        }],
+    })));
+    assert!(events.contains(&Event::Context(Context {
+        used: 12_345,
+        size: 1_048_576,
+    })));
 }

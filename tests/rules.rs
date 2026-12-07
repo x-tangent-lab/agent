@@ -414,6 +414,17 @@ fn public_types_round_trip_through_pure_serde() {
     for event in [
         Event::TextDelta("he".into()),
         Event::ThinkingDelta("hm".into()),
+        Event::Context(agent::Context {
+            used: 4_000,
+            size: 200_000,
+        }),
+        Event::Plan(agent::Plan {
+            explanation: Some("Working".into()),
+            steps: vec![agent::Step {
+                description: "Test".into(),
+                status: agent::StepStatus::InProgress,
+            }],
+        }),
         Event::ToolCall {
             id: "t1".into(),
             action: Action::Write(vec!["a.rs".into()]),

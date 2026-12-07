@@ -263,6 +263,10 @@ pub enum Event {
     /// The tokens that the conversation used so far, from its start,
     /// earlier runs of its program included.
     Usage(Usage),
+    /// Current occupancy of the model's context window.
+    Context(Context),
+    /// The agent's current plan or checklist of steps.
+    Plan(Plan),
     /// The turn is over.
     Ended(End),
     /// A message that has no meaning in these terms, as the program wrote
@@ -321,6 +325,60 @@ pub struct Usage {
     pub stored: u64,
     /// The tokens it wrote, its reasoning included.
     pub output: u64,
+}
+
+/// Current occupancy of the model's context window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Context {
+    /// Tokens currently occupying the context window.
+    pub used: u64,
+    /// Maximum tokens the model's context window holds.
+    pub size: u64,
+}
+
+/// A plan or checklist of steps the agent is working through.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Plan {
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub explanation: Option<String>,
+    pub steps: Vec<Step>,
+}
+
+/// One step in an agent's [`Plan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Step {
+    pub description: String,
+    pub status: StepStatus,
+}
+
+/// Progress state of a [`Step`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum StepStatus {
+    Pending,
+    InProgress,
+    Done,
+    Skipped,
+    Failed,
+}
+
+/// Normalizes a CLI-specific step status string into [`StepStatus`].
+pub(crate) fn step_status(raw: &str) -> StepStatus {
+    match raw {
+        "in_progress" | "inProgress" | "in-progress" => StepStatus::InProgress,
+        "completed" | "done" => StepStatus::Done,
+        "skipped" | "cancelled" | "canceled" => StepStatus::Skipped,
+        "failed" => StepStatus::Failed,
+        _ => StepStatus::Pending,
+    }
 }
 
 impl Usage {

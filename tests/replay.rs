@@ -137,6 +137,8 @@ fn kinds(events: &[Event]) -> String {
         Event::ToolResult { .. } => Some("ToolResult"),
         Event::Permission { .. } => Some("Permission"),
         Event::Usage(_) => Some("Usage"),
+        Event::Context(_) => Some("Context"),
+        Event::Plan(_) => Some("Plan"),
         Event::Ended(End::Done) => Some("Done"),
         Event::Ended(End::Interrupted) => Some("Interrupted"),
         Event::Ended(End::Failed(_)) => Some("Failed"),
@@ -154,8 +156,8 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::OneShot,
         "claude-one-shot",
         [
-            "Conversation ToolCall ToolResult Text Usage Done",
-            "Conversation Text Usage Done",
+            "Conversation ToolCall ToolResult Text Usage Context Done",
+            "Conversation Text Usage Context Done",
         ],
     ),
     (
@@ -164,10 +166,10 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::Chat,
         "claude-chat",
         [
-            "Conversation ToolCall Permission ToolResult Text Usage Done \
-             ToolCall Permission ToolResult Text Usage Done \
+            "Conversation ToolCall Permission ToolResult Text Usage Context Done \
+             ToolCall Permission ToolResult Text Usage Context Done \
              Text Usage Interrupted",
-            "Conversation Text Usage Done",
+            "Conversation Text Usage Context Done",
         ],
     ),
     (
@@ -176,8 +178,8 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::OneShot,
         "antigravity-one-shot",
         [
-            "Conversation ToolCall ToolResult Text Usage Done",
-            "Conversation Text Usage Done",
+            "Conversation Context Context ToolCall ToolResult Text Context Usage Done",
+            "Conversation Text Context Usage Done",
         ],
     ),
     (
@@ -186,9 +188,9 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::Chat,
         "antigravity-chat",
         [
-            "Conversation ToolCall Permission ToolResult Text Usage Done \
-             ToolCall Permission ToolResult Usage Done Text Usage Interrupted",
-            "Conversation Text Usage Done",
+            "Conversation Context Context ToolCall Permission ToolResult Text Context Usage Done \
+             Context ToolCall Permission ToolResult Usage Done Text Context Usage Interrupted",
+            "Conversation Text Context Usage Done",
         ],
     ),
     (
@@ -197,8 +199,8 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::OneShot,
         "codex-one-shot",
         [
-            "Conversation Text ToolCall ToolResult Usage Text Usage Done",
-            "Conversation Usage Text Usage Done",
+            "Conversation Text ToolCall ToolResult Usage Context Text Usage Context Done",
+            "Conversation Usage Context Text Usage Context Done",
         ],
     ),
     (
@@ -207,11 +209,11 @@ const RECORDINGS: [(Cli, &str, Mode, &str, [&str; 2]); 6] = [
         Mode::Chat,
         "codex-chat",
         [
-            "Conversation Text ToolCall Permission ToolResult Usage Text Usage \
-             Done Text ToolCall Permission ToolResult Usage Text Usage Done \
+            "Conversation Text ToolCall Permission ToolResult Usage Context Text Usage Context \
+             Done Text ToolCall Permission ToolResult Usage Context Text Usage Context Done \
              Interrupted",
             // Codex tells the count of the conversation again when it resumes.
-            "Conversation Usage Text Usage Done",
+            "Conversation Usage Context Text Usage Context Done",
         ],
     ),
 ];
@@ -237,6 +239,19 @@ fn a_recorded_exchange_replays_as_it_went() {
                 .collect();
             assert_eq!(whole.written, expected, "{name}");
             assert_eq!(kinds(&whole.events), events, "{name}");
+            // Every recorded exchange reports non-zero context window size with used <= size.
+            let contexts: Vec<_> = whole
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Context(ctx) => Some(*ctx),
+                    _ => None,
+                })
+                .collect();
+            assert!(!contexts.is_empty(), "{name}: expected context events");
+            for ctx in contexts {
+                assert!(ctx.size > 0 && ctx.used <= ctx.size, "{name}: {ctx:?}");
+            }
             for (at, event) in whole.events.iter().enumerate() {
                 if let Event::ToolResult { id, .. } = event {
                     let call = |event: &Event| matches!(event, Event::ToolCall { id: called, .. } if called == id);
