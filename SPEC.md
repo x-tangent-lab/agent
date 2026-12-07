@@ -12,10 +12,11 @@ This describes the crate as it is on `main` on 6 December 2026.
 - It decides what the agent may do, by rules that mean the same for every CLI.
 - It counts the tokens that a conversation used, from its start, in the same way for every CLI.
 - It does three errands on the account that a home folder holds, the same for Claude Code, Codex and Antigravity: sign in, read the account with the limits of its plan, and sign out.
-- It says what the program of a CLI needs around it, whoever starts it: the destinations it must reach, the file that holds its login, the folder that holds its conversations, the environment that keeps it from updating itself, and the variables that would put its login elsewhere than under its home folder.
+- It says what the program of a CLI needs around it, whoever starts it: the subscription and API destinations it must reach, the API-key environment variables, the file that holds its login, the folder that holds its conversations, the settings and state files it creates under its home folder, the environment that keeps it from updating itself, and the variables that would put its settings or login elsewhere than under its home folder (including desktop keyring buses).
+- It probes CLI installation, version, and authentication mode (`Run::status`, `agent status`), preferring subscriptions and warning when a pay-as-you-go API key is active.
+- It manages saved sessions uniformly across all three CLIs (`Run::sessions`, `session_read`, `session_fork`, `session_delete`, `session_files`, and `agent sessions list|read|fork|delete|files`), normalizing transcripts into shared `Turn` / `Message` / `Event` types and exposing the exact on-disk files owned by each session.
 - It does not limit how long a run takes.
 - It does not see what happens in the screen of a CLI, and does not decide what the agent does there.
-- It does not keep the history of a conversation. It does not list, move or remove the conversations that a CLI keeps. It says which folder holds them, and they are the CLI's: how the CLI lays them out there is not part of what the CLI documents.
 - It does not confine what an allowed command does: the command does all it does.
 - It never reads a login. The login stays in the home folder, where the CLI writes it.
 - It does not change the account of a home by itself, and does not copy a login from one home to another. Claude Code and Codex replace the token that renews a login each time they renew it, so two copies log each other out.
@@ -293,20 +294,43 @@ Each CLI is set to ask before everything it does, whatever the permissions. The 
 - Codex: `model/list` over `codex app-server` (excluding hidden models).
 - Antigravity: `agy models` (stripping terminal spinner frames and ANSI escapes).
 
+### Saved sessions
+
+- `SessionInfo` (`id`, optional `title`, `cwd`, `created_at`, `updated_at`, `size_bytes`), `Transcript` (`info`, `turns`), `Turn` (`user: Option<Message>`, `events: Vec<Event>`), and `SessionFiles` (`id`, `paths`, `size_bytes`) unify saved session management across all three CLIs.
+- Session IDs are validated by `validate_session_id` (rejecting empty strings, `.`, `..`, `/`, `\`, and NUL) before any filesystem or CLI operation runs.
+- `session_files(cli, home, id)` / `Run::session_files(id)` inspects every on-disk file and directory owned by a session under `home` and computes recursive `size_bytes`:
+  - Claude Code: `.claude/projects/*/<id>.jsonl`, optional `.claude/projects/*/<id>/`, `.claude/file-history/<id>`, `.claude/session-env/<id>`, `.claude/sessions/<id>.json`.
+  - Codex: matching files under `.codex/sessions/` and `.codex/archived_sessions/`.
+  - Antigravity: `.gemini/antigravity-cli/conversations/<id>.{db,db-wal,db-shm,pb}`, `.gemini/antigravity-cli/brain/<id>`, `.gemini/antigravity-cli/annotations/<id>*`.
+- Operations (`Run` methods and `agent sessions list|read|fork|delete|files`):
+  - **Claude Code:** Reads, lists, forks (generating an RFC 4122 UUID v4, rewriting `sessionId` per JSONL line, and copying `<id>/`), and deletes directly on disk under `<home>/.claude/projects/`.
+  - **Codex:** Uses `codex app-server` (`thread/list`, `thread/read` with `includeTurns: true`, `thread/fork`) and `codex delete --force <id>`.
+  - **Antigravity:** Uses `agy acp` (`session/list`, `session/load` replaying `session/update` notifications, `session/fork`) and `agy conversations clean --yes <id>`.
+
+### CLI status and authentication mode
+
+- `Run::status` (`agent status`) checks installation and `--version` via a short-lived supervised run and reports `AuthMode` offline without reading any credential contents:
+  - `AuthMode::ApiKey { source, warning }` when any variable in `Needs::api_key_env` is non-empty in the effective environment (allowed and compatible, carrying `API_KEY_WARNING`).
+  - `AuthMode::Subscription` when `<home>/<Needs::login>` exists on disk.
+  - `AuthMode::SignedOut` otherwise.
+
 ### What the program of a CLI needs around it
 
-The library says it for whoever starts the program, wherever it runs.
+The library says it for whoever starts the program, wherever it runs (`Needs`).
 
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|
-| The destinations it must reach, when its login is the one of a subscription | `api.anthropic.com:443`, and `platform.claude.com:443`, where it renews its login | `chatgpt.com:443`, and `auth.openai.com:443`, where it renews its login | `daily-cloudcode-pa.googleapis.com:443`, `oauth2.googleapis.com:443`, where it renews its login each time it starts, and `www.googleapis.com:443`, where it reads the limits of the plan |
-| The file that holds its login on Linux, from the home folder | `.claude/.credentials.json` | `.codex/auth.json` | `.gemini/antigravity-cli/antigravity-oauth-token` |
-| The folder that holds its conversations, from the home folder | `.claude/projects` | `.codex/sessions` | `.gemini/antigravity-cli/conversations` |
-| The environment that keeps it from replacing itself with a newer version | `DISABLE_AUTOUPDATER=1` | None: Codex has no variable for this | `AGY_CLI_DISABLE_AUTO_UPDATE=true` |
-| The variables that put its settings and its login elsewhere than under its home folder | `CLAUDE_CONFIG_DIR` | `CODEX_HOME` | None |
+| Subscription destinations | `api.anthropic.com:443`, `platform.claude.com:443` | `chatgpt.com:443`, `auth.openai.com:443` | `daily-cloudcode-pa.googleapis.com:443`, `oauth2.googleapis.com:443`, `www.googleapis.com:443` |
+| API-key destinations | `api.anthropic.com:443` | `api.openai.com:443` | `generativelanguage.googleapis.com:443` |
+| API-key env vars (discouraged) | `ANTHROPIC_API_KEY` | `OPENAI_API_KEY` | `GEMINI_API_KEY`, `GOOGLE_API_KEY` |
+| Subscription login file on Linux | `.claude/.credentials.json` | `.codex/auth.json` | `.gemini/antigravity-cli/antigravity-oauth-token` |
+| Conversations folder | `.claude/projects` | `.codex/sessions` | `.gemini/antigravity-cli/conversations` |
+| Settings paths (`Needs::settings`) | `.claude/settings.json`, `.claude.json` | `.codex/config.toml`, `.codex/rules` | `.gemini/antigravity-cli/settings.json`, `.gemini/config/{config,hooks,mcp_config}.json` |
+| State paths (`Needs::state_paths`) | `.claude/{projects,sessions,session-env,file-history,history.jsonl,backups,cache,downloads,feedback,ide,plugins,shell-snapshots,skills,state,stats-cache.json,telemetry}` | `.codex/{sessions,session_index.jsonl,history.jsonl,models_cache.json,shell_snapshots,cache,plugins,skills,*.sqlite,app-server-*,ipc,mcp-oauth-locks,thread-writer-locks,version.json}` | `.gemini/antigravity-cli/{conversations,conversation_summaries.db,brain,annotations,cache,crashes,daemon,history.jsonl,implicit,log,persistent_terminals,presence,updater}`, `.gemini/config/projects` |
+| No-update environment | `DISABLE_AUTOUPDATER=1` | None | `AGY_CLI_DISABLE_AUTO_UPDATE=true` |
+| Variables stripped when `home` is set (`Needs::elsewhere`) | `CLAUDE_CONFIG_DIR` | `CODEX_HOME` | `DBUS_SESSION_BUS_ADDRESS` (isolates home login from desktop keyring) |
 
-- The destinations are those the program needs to work, to renew its login, and for the errands on its account. It asks for others, such as those of its telemetry, and works without them.
-- Each CLI keeps its settings under its home folder too.
+- The subscription destinations are those the program needs to work, to renew its login, and for the errands on its account. It asks for others, such as those of its telemetry, and works without them.
 - A conversation that is to be resumed has to be in the folder of the conversations, under the id it has.
 
 ### An errand on an account
@@ -336,8 +360,8 @@ How each CLI's account is read:
   - A limit covers the model that its scope names, or else the surface that it names, or else the whole plan.
   - Its window is 300 minutes when its kind is `session`, and 10080 minutes, a week, when its kind starts with `weekly`. Any other kind has no length.
   - The share used is its `percent`, as a share. A limit that has none is left out.
-- **Codex** answers two requests. When the account is none, the home is signed out. Otherwise each limit that it reports has up to two windows, and each window is a limit: it covers the models that the name of the limit says, or the whole plan when it has no name, with its length, the percent used and its end as Codex gives them.
-- **Antigravity** reports one line for each limit, in four parts with tabs between them: the models it covers, its window, the share that remains as a percent, and when it starts again.
+- **Codex** answers two requests. When the account is none, the home is signed out. When `account.type` is `apiKey`, it returns `Outcome::ApiKey` with `API_KEY_WARNING`. Otherwise each limit that it reports has up to two windows, and each window is a limit: it covers the models that the name of the limit says, or the whole plan when it has no name, with its length, the percent used and its end as Codex gives them.
+- **Antigravity** accepts structured JSON quota reports (when emitted) as well as tab-separated lines in four parts: the models it covers, its window, the share that remains as a percent, and when it starts again.
   - A window that starts with "Weekly" is 10080 minutes, and one that starts with "Five Hour" is 300. Any other has no length.
   - The share used is what does not remain.
   - A window that has not started says 1970, and has no end.
@@ -530,8 +554,7 @@ $ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And th
   - Codex reads and fetches only through commands, so its reads and fetches are asked as commands.
   - Codex runs a tool of an MCP server that says it only reads without asking, unless its settings set that server to ask.
   - Antigravity runs the commands of the hooks that the working folder holds. What such a hook allows by itself does not get past the strict mode, as checked on 27 November 2026.
-- Antigravity keeps its login in the keyring of a machine that runs one, such as a desktop, where every home finds the same one. The library does not keep it in the home folder there.
-- Antigravity's two files of its home folder are written whole, in place of what was there.
+- Antigravity's two files of its home folder are written whole, in place of what was there. When `Run::home` is set, `DBUS_SESSION_BUS_ADDRESS` is stripped so Antigravity keeps its login in that home folder instead of the shared desktop keyring; when `Run::home` is `None`, the caller's desktop session bus is preserved.
 - A sign-in of Codex needs the sign-in with a code turned on in the security settings of the account on ChatGPT.
 - For Antigravity, the code that a page gives works only with the program that printed the link. A code that comes after that program ended is of no use. The program gives up when its input ends without a code.
 - With no login at all, a turn of Codex did not say that it was not signed in: it tried again and waited for the network. This was seen on 27 November 2026.
@@ -544,7 +567,8 @@ $ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And th
 - `src/run.rs`: a run of the program of a CLI (`run` feature): `Run`, `Request`, `Speaker`, `Running`, and `Doing`.
 - `src/os.rs`: platform-specific process supervision and non-blocking I/O (`pidfd` on Linux, `kqueue` on macOS/BSD, Job Objects and pipe threads on Windows).
 - `src/models.rs`: sans-I/O model and reasoning effort catalog discovery (`ModelInfo`, `Models`).
-- `src/account.rs`: what is done with the account that a home folder holds: signing in, reading whether it is signed in and the limits of its plan, and signing out.
+- `src/sessions.rs`: unified session listing, transcript reading, on-disk file footprint inspection, forking, and deletion (`SessionInfo`, `Transcript`, `Turn`, `SessionFiles`).
+- `src/account.rs`: what is done with the account that a home folder holds: signing in, reading whether it is signed in and the limits of its plan, signing out, `AuthMode`, and `CliStatus`.
 - `src/claude.rs`: Claude Code: the arguments of its print mode, the JSON lines it reads and writes there, and the actions its tools stand for.
 - `src/codex.rs`: Codex: its app server, the JSON-RPC messages of a chat there, and the actions its requests stand for.
 - `src/antigravity.rs`: Antigravity: `agy acp`, the files of its home folder that set it to ask, the JSON-RPC messages of a chat there, and the actions its tools stand for.
@@ -563,6 +587,7 @@ The files of the tests are under "Tests".
 - **Errands** (`tests/account.rs`), with what the real programs wrote on 27 November 2026, cut down. One byte at a time and all at once read the same. Each CLI says where to sign in its own way, and the library gives the page and the code alike. Each CLI's account is read: signed in with its limits, signed out, and for Claude Code without its servers. No test here starts a program.
 - **Times** (in `src/account.rs`). Day after day from 1970 to 2400, the start of each day comes a day after the one before. The hour, a fraction of a second and an offset count, and what is not such a time gives none.
 - **Runs of the stand-in** (`tests/run.rs`). A program that floods or never reads holds nothing up: a prompt of more than a million bytes and twenty thousand texts, both larger than a pipe, pass whole and in order. What a chat is asked reaches the program in order, until the caller lets go. Letting go of a chat lets its turns end and denies what is asked. A run leaves nothing behind, whether its program ends by itself or the caller lets go of it. An errand ends with its program, and leaves nothing behind.
+- **Sessions** (`tests/sessions.rs`). Path-traversal session IDs are rejected. Claude Code disk-backed list, read, files, fork (UUID v4 + rewritten `sessionId` + subdir copy), and delete preserve unrelated sessions. Codex `thread/list`, `thread/read`, and rollout footprints, and Antigravity `session/list`, `session/load` replay, and DB/brain footprints normalize into shared types.
 - **The command** (`tests/command.rs`). A chat reads requests and prints events line by line until its input ends. The command ends as its program ended, and with 125 when it cannot run it. A command that is killed leaves nothing behind. Arguments, variables and a folder of the description reach the program, and each path starts where it is written.
 - **The README** (as the documentation of the library). The code of the first example is built and not run, since it starts the real `claude`. The second example, which is code alone, is run. No test types the commands of the first example. One did until 6 December 2026: the decisions say why it is gone.
 - **The check against the real programs** (`tests/contract.rs`). It does not run unless it is asked for:
@@ -603,7 +628,7 @@ The files of the tests are under "Tests".
 - **Tokens written to a cache are counted**, under the name `stored`. The owner, 27 November 2026.
 - **The limits of a plan belong to the account.** The owner: "plan limit are a state of the account, not the conversation", and "Add it now for all three". They are read outside any conversation, and a conversation has no event for them.
 - **Tokens may be spent on checks against the real programs.** The owner said yes on 27 November 2026.
-- **Subscription logins first.** On 20 November 2026 the owner decided "subscription only", and on 22 November 2026 relaxed it: an API key is allowed, with a warning that it usually costs more. The reason is that a subscription is cheaper. In this crate, the errands and what a program needs around it are those of a subscription login. The crate has no key for an API key, and gives no warning.
+- **Subscription logins first.** On 20 November 2026 the owner decided "subscription only", relaxed it on 22 November 2026, and confirmed on 6 December 2026: subscription first, API-key allowed and compatible but discouraged. `Needs` exposes both subscription and API destinations plus API-key env vars, `Run::status` (`agent status`) and Codex's `Operation::Read` report `AuthMode::ApiKey` / `Outcome::ApiKey` with `API_KEY_WARNING` whenever an API key is active.
 - **Sign-in through the library.** On 27 November 2026 the owner asked that the library "handle subscription login seamlessly and uniformly", "so we can switch account and re-log when necessary", and: "we want lib/agent to automate that process for us, and hide the annoying terminal procedure". The library carries the link and the code. The owner chose this after being told Anthropic's line, that developers "may not collect, store, or intermediate Claude.ai credentials or session tokens": the library never reads or keeps a login.
 - **Antigravity is kept.** The owner said "Keep it" on 27 November 2026, after being told what Google's FAQ says: "Wrapping `agy` inside third-party coding agents or applications, or automating account rotation, is not supported under consumer plans."
 - **An account changes only when the caller chooses.** The owner, 27 November 2026. The library never changes the account of a home by itself.
@@ -614,6 +639,7 @@ The files of the tests are under "Tests".
 - **Cross-platform standard on `clic` v1, with versioned JSONL schema in the long-term plan.** On 6 December 2026 the owner decided to evolve the crate into a cross-platform standard built on `clic` v1.0.0, keeping the CLI JSONL protocol unversioned for now while the API matures, and keeping a versioned wire contract + generated JSON Schema for non-Rust tools in the long-term plan.
 - **Unified rich events and selectable streaming.** On 6 December 2026 the owner approved delivering both incremental streaming deltas and complete blocks (`Stream::{Blocks, Deltas, Both}`), attaching unified `Action` and structured `Diff`s to `Event::ToolCall`, and normalizing context window usage (`Event::Context`), plan updates (`Event::Plan`), and user questions (`Event::Question` + `Session::reply` / `Request::Reply`) across all three CLIs.
 - **Unified conversation inputs, mid-chat controls, and model discovery.** On 6 December 2026 the owner approved adding MCP server attachment (`McpServer`), multimodal inline image messages (`Message` / `Content`), conversation forking (`fork`), structured JSON output schemas (`output_schema`), mid-chat model and effort switching (`set_model` / `set_effort`), Antigravity screen `--effort`, and unified model catalog discovery (`Models` / `Run::models` / `agent models`).
+- **Unified session management, complete CLI footprint, and status probing.** On 6 December 2026 the owner requested unified session management and full visibility into every file and setting each CLI creates so tools can control all three agents uniformly (`src/sessions.rs`, expanded `Needs`, `Run::status` / `agent status`, and `DBUS_SESSION_BUS_ADDRESS` isolation for Antigravity custom homes).
 
 ## Long-term plan
 
@@ -632,7 +658,6 @@ Not confirmed by the owner:
 
 ## Not built
 
-- **Antigravity's login in its home folder on a machine that runs a keyring.** The owner approved a fix on 27 November 2026, with the plan for accounts. It is not built: the machine it was to be built on has a session bus and no service that keeps secrets, so a fix could not be tested. The limit is documented in its place, which the owner did not confirm. The login for the check against the real programs was made by hand that day, with `agy acp --login` started without the variable `DBUS_SESSION_BUS_ADDRESS` and with the home of the check as `HOME`.
 - **What a CLI does in its own screen, read through the hooks of the CLI.** It was planned in November 2026 as the part of the screen mode that was left to do. The owner has not approved it, and the crate sees nothing of a screen.
 
 ## Open

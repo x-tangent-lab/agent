@@ -23,10 +23,36 @@ pub(crate) const NEEDS: Needs = Needs {
         ("oauth2.googleapis.com", 443),
         ("www.googleapis.com", 443),
     ],
+    api_destinations: &[("generativelanguage.googleapis.com", 443)],
+    api_key_env: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     login: ".gemini/antigravity-cli/antigravity-oauth-token",
     conversations: ".gemini/antigravity-cli/conversations",
+    settings: &[
+        ".gemini/antigravity-cli/settings.json",
+        ".gemini/config/config.json",
+        ".gemini/config/hooks.json",
+        ".gemini/config/mcp_config.json",
+    ],
+    state_paths: &[
+        ".gemini/antigravity-cli/conversations",
+        ".gemini/antigravity-cli/conversation_summaries.db",
+        ".gemini/antigravity-cli/brain",
+        ".gemini/antigravity-cli/annotations",
+        ".gemini/antigravity-cli/cache",
+        ".gemini/antigravity-cli/crashes",
+        ".gemini/antigravity-cli/daemon",
+        ".gemini/antigravity-cli/history.jsonl",
+        ".gemini/antigravity-cli/implicit",
+        ".gemini/antigravity-cli/log",
+        ".gemini/antigravity-cli/persistent_terminals",
+        ".gemini/antigravity-cli/presence",
+        ".gemini/antigravity-cli/updater",
+        ".gemini/config/projects",
+    ],
     no_update: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
-    elsewhere: &[],
+    // Clearing the session bus keeps an isolated home folder from reading or
+    // writing the desktop keyring shared across homes.
+    elsewhere: &["DBUS_SESSION_BUS_ADDRESS"],
 };
 
 /// The arguments of a run, the files of its home folder, and how to speak
@@ -114,7 +140,7 @@ fn files(search: bool) -> Vec<(PathBuf, Vec<u8>)> {
 /// Antigravity gives it, or by the kind and places of the call for a tool
 /// not known by name. `None` for a tool that acts on nothing outside the
 /// conversation.
-fn action(call: &Value) -> Option<Action> {
+pub(crate) fn action(call: &Value) -> Option<Action> {
     let raw = &call["rawInput"];
     let given = |fields: &[&str]| {
         let mut given = fields.iter().map(|field| text(raw, field));
@@ -672,7 +698,7 @@ fn chosen(id: &Value, options: &Value, allow: bool) -> Value {
 }
 
 /// The name of the tool that a tool call uses.
-fn tool(call: &Value) -> &str {
+pub(crate) fn tool(call: &Value) -> &str {
     let names = ["name", "kind", "title"].map(|field| text(call, field));
     names
         .into_iter()
@@ -681,7 +707,7 @@ fn tool(call: &Value) -> &str {
 }
 
 /// What a tool call is given.
-fn input(call: &Value) -> &Value {
+pub(crate) fn input(call: &Value) -> &Value {
     match &call["rawInput"] {
         Value::Null => &call["args"],
         input => input,
@@ -690,7 +716,7 @@ fn input(call: &Value) -> &Value {
 
 /// File edits carried by an Antigravity tool call, from ACP diff content or
 /// Antigravity's raw tool input.
-fn diffs(update: &Value) -> Vec<Diff> {
+pub(crate) fn diffs(update: &Value) -> Vec<Diff> {
     let mut found: Vec<Diff> = update["content"]
         .as_array()
         .into_iter()
@@ -844,7 +870,7 @@ fn questions_from_params(params: &Value) -> Vec<Question> {
 }
 
 /// A plan built from Antigravity's `update_steps` tool input.
-fn plan_from_steps(raw: &Value) -> Option<Plan> {
+pub(crate) fn plan_from_steps(raw: &Value) -> Option<Plan> {
     let steps = raw["steps"].as_array()?;
     let steps = steps
         .iter()
@@ -860,7 +886,7 @@ fn plan_from_steps(raw: &Value) -> Option<Plan> {
 }
 
 /// What the use of a tool gave: the text it shows, or the output it kept.
-fn output(update: &Value) -> String {
+pub(crate) fn output(update: &Value) -> String {
     let shown = update["content"].as_array().into_iter().flatten();
     let texts: Vec<&str> = shown
         .map(|part| text(&part["content"], "text"))
@@ -919,6 +945,9 @@ fn signed_out(heard: &Heard, _: bool) -> Result<Outcome, String> {
 /// each limit. For a home that is signed out, the program says that it
 /// needs a sign-in instead: at once, when its input is closed.
 fn read_account(heard: &Heard, _: bool) -> Result<Outcome, String> {
+    if let Some(limits) = json_limits(&heard.lines) {
+        return Ok(Outcome::Limits(limits));
+    }
     let limits: Vec<Limit> = heard.lines.iter().filter_map(|line| limit(line)).collect();
     let asked = |line: &String| line.to_lowercase().contains("authentication required");
     match limits.is_empty() {
@@ -926,6 +955,58 @@ fn read_account(heard: &Heard, _: bool) -> Result<Outcome, String> {
         true if heard.lines.iter().any(asked) => Ok(Outcome::SignedOut),
         true => Err(heard.reason()),
     }
+}
+
+/// Parses structured JSON quota output (such as `agy usage --json`), if
+/// present in the program's output.
+fn json_limits(lines: &[String]) -> Option<Vec<Limit>> {
+    let joined = lines.join("\n");
+    let parsed: Value = serde_json::from_str(joined.trim()).ok()?;
+    let entries = parsed
+        .as_array()
+        .or_else(|| parsed["limits"].as_array())
+        .or_else(|| parsed["quotas"].as_array())?;
+    let limits: Vec<Limit> = entries
+        .iter()
+        .filter_map(|entry| {
+            let used = entry["used"]
+                .as_f64()
+                .or_else(|| entry["remainingFraction"].as_f64().map(|r| 1.0 - r))
+                .or_else(|| {
+                    entry["remainingPercent"]
+                        .as_f64()
+                        .map(|p| (100.0 - p) / 100.0)
+                })?;
+            let covers = ["covers", "model", "label", "group"]
+                .into_iter()
+                .find_map(|f| {
+                    entry[f]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                });
+            let window_minutes = entry["windowMinutes"]
+                .as_u64()
+                .or_else(|| entry["window_minutes"].as_u64());
+            let resets_at = entry["resetsAt"]
+                .as_u64()
+                .or_else(|| entry["resets_at"].as_u64())
+                .or_else(|| {
+                    entry["resetsAt"]
+                        .as_str()
+                        .or_else(|| entry["resetTime"].as_str())
+                        .and_then(account::seconds)
+                        .filter(|&s| s > 0)
+                });
+            Some(Limit {
+                covers,
+                window_minutes,
+                used: used.clamp(0.0, 1.0),
+                resets_at,
+            })
+        })
+        .collect();
+    (!limits.is_empty()).then_some(limits)
 }
 
 /// One limit of the plan, from its line: the models it covers, its window,

@@ -15,6 +15,7 @@ mod os;
 mod rules;
 #[cfg(feature = "run")]
 mod run;
+mod sessions;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -23,11 +24,16 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-pub use crate::account::{Errand, Link, Operation, Outcome};
+pub use crate::account::{API_KEY_WARNING, AuthMode, CliStatus, Errand, Link, Operation, Outcome};
 pub use crate::models::{ModelInfo, Models};
 pub use crate::rules::{Action, Covers, Permissions, Rule, Ruling};
 #[cfg(feature = "run")]
 pub use crate::run::{Doing, Request, Run, Running, Speaker};
+pub use crate::sessions::{
+    SessionFiles, SessionInfo, Transcript, Turn, parse_antigravity_list, parse_antigravity_load,
+    parse_claude_transcript, parse_codex_list, parse_codex_transcript, session_files,
+    validate_session_id,
+};
 
 /// Errors returned by the library.
 #[non_exhaustive]
@@ -126,24 +132,38 @@ impl Cli {
 /// What the program of a CLI needs around it to work, whoever starts it and
 /// wherever it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Needs {
     /// The destinations it must reach when its login is the one of a
     /// subscription, each as a host and a port: to work, to renew its login,
     /// and for the errands on its account. It asks for others, such as those
     /// of its telemetry, and works without them.
     pub destinations: &'static [(&'static str, u16)],
-    /// The file that holds its login on Linux, from the home folder of the
-    /// user it runs as. It keeps its settings under that home folder too.
+    /// Additional or alternate destinations used when authenticated with a
+    /// pay-as-you-go API key instead of a subscription login.
+    pub api_destinations: &'static [(&'static str, u16)],
+    /// Environment variables that switch the CLI into (discouraged) API-key
+    /// authentication mode.
+    pub api_key_env: &'static [&'static str],
+    /// The file that holds its subscription login on Linux, from the home
+    /// folder of the user it runs as.
     pub login: &'static str,
-    /// The folder that holds its conversations, from that home folder: one
-    /// that is to be resumed has to be there, under the id it has.
+    /// The folder that holds its saved conversations, from that home folder:
+    /// one that is to be resumed has to be there, under the id it has.
     pub conversations: &'static str,
+    /// Configuration and settings files or folders the CLI reads under its
+    /// home folder.
+    pub settings: &'static [&'static str],
+    /// All state, history, cache, and database paths the CLI creates under its
+    /// home folder.
+    pub state_paths: &'static [&'static str],
     /// The environment that keeps it from replacing itself with a newer
     /// version.
     pub no_update: &'static [(&'static str, &'static str)],
-    /// The variables of the environment that put its settings and its login
-    /// elsewhere than under its home folder. A run that names a home folder
-    /// runs without them.
+    /// The variables of the environment that put its settings or its login
+    /// elsewhere than under its home folder (including desktop keyring buses
+    /// that would share a login across isolated home folders). A run that
+    /// names a home folder runs without them.
     pub elsewhere: &'static [&'static str],
 }
 

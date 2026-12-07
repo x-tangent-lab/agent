@@ -19,8 +19,33 @@ use crate::{
 pub(crate) const NEEDS: Needs = Needs {
     // The program renews its login at the second one.
     destinations: &[("chatgpt.com", 443), ("auth.openai.com", 443)],
+    api_destinations: &[("api.openai.com", 443)],
+    api_key_env: &["OPENAI_API_KEY"],
     login: ".codex/auth.json",
     conversations: ".codex/sessions",
+    settings: &[".codex/config.toml", ".codex/rules"],
+    state_paths: &[
+        ".codex/sessions",
+        ".codex/session_index.jsonl",
+        ".codex/history.jsonl",
+        ".codex/models_cache.json",
+        ".codex/shell_snapshots",
+        ".codex/cache",
+        ".codex/plugins",
+        ".codex/skills",
+        ".codex/state_5.sqlite",
+        ".codex/thread_history_1.sqlite",
+        ".codex/logs_2.sqlite",
+        ".codex/memories_1.sqlite",
+        ".codex/queue_1.sqlite",
+        ".codex/goals_1.sqlite",
+        ".codex/app-server-control",
+        ".codex/app-server-daemon",
+        ".codex/ipc",
+        ".codex/mcp-oauth-locks",
+        ".codex/thread-writer-locks",
+        ".codex/version.json",
+    ],
     // Codex has no variable for this.
     no_update: &[],
     elsewhere: &["CODEX_HOME"],
@@ -136,8 +161,15 @@ pub(crate) fn errand(operation: Operation) -> Way {
 
 /// The account that the app server read, and the limits of its plan.
 fn read_account(heard: &Heard, _: bool) -> Result<Outcome, String> {
-    if heard.answer(ACCOUNT)?["account"].is_null() {
+    let account = &heard.answer(ACCOUNT)?["account"];
+    if account.is_null() {
         return Ok(Outcome::SignedOut);
+    }
+    if text(account, "type") == "apiKey" {
+        return Ok(Outcome::ApiKey {
+            source: Some("OPENAI_API_KEY".to_owned()),
+            warning: account::API_KEY_WARNING.to_owned(),
+        });
     }
     let reported = heard.answer(LIMITS)?;
     let each = reported["rateLimitsByLimitId"].as_object();
@@ -728,7 +760,7 @@ fn changed_paths(item: &Value) -> Vec<PathBuf> {
 }
 
 /// The unified action for a Codex tool item.
-fn item_action(kind: &str, item: &Value) -> Action {
+pub(crate) fn item_action(kind: &str, item: &Value) -> Action {
     match kind {
         "commandExecution" => Action::Command(script(text(item, "command"))),
         "fileChange" => Action::Write(changed_paths(item)),
@@ -742,7 +774,7 @@ fn item_action(kind: &str, item: &Value) -> Action {
 }
 
 /// File edits carried by a Codex `fileChange` item.
-fn item_diffs(kind: &str, item: &Value) -> Vec<Diff> {
+pub(crate) fn item_diffs(kind: &str, item: &Value) -> Vec<Diff> {
     if kind != "fileChange" {
         return Vec::new();
     }
@@ -767,7 +799,7 @@ fn item_diffs(kind: &str, item: &Value) -> Vec<Diff> {
 }
 
 /// The reasoning an item shows: a text, or the parts of a summary.
-fn reasoning(item: &Value) -> String {
+pub(crate) fn reasoning(item: &Value) -> String {
     let parts: Vec<&str> = item["summary"]
         .as_array()
         .into_iter()
@@ -783,7 +815,7 @@ fn reasoning(item: &Value) -> String {
 
 /// What the use of a tool gave: the output of a command, or the result or
 /// the error of another tool.
-fn output(item: &Value) -> String {
+pub(crate) fn output(item: &Value) -> String {
     if let Some(output) = item["aggregatedOutput"].as_str() {
         return output.to_owned();
     }
@@ -798,7 +830,7 @@ fn output(item: &Value) -> String {
 }
 
 /// Whether the use of a tool failed, or was refused.
-fn failed(item: &Value) -> bool {
+pub(crate) fn failed(item: &Value) -> bool {
     let code = item["exitCode"].as_i64();
     text(item, "status") != "completed" || code.is_some_and(|code| code != 0)
 }

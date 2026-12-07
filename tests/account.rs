@@ -182,6 +182,21 @@ fn codex_reads_an_account_from_its_app_server() {
     );
     assert_eq!(errand.outcome(true).unwrap(), Outcome::SignedOut);
 
+    // API key authentication is recognized with a discouragement warning.
+    let api_account = r#"{"id":1,"result":{"account":{"type":"apiKey"}}}"#;
+    let errand = read(
+        Cli::Codex,
+        Operation::Read,
+        &format!("{api_account}\n{limits}\n"),
+    );
+    assert_eq!(
+        errand.outcome(true).unwrap(),
+        Outcome::ApiKey {
+            source: Some("OPENAI_API_KEY".into()),
+            warning: agent::API_KEY_WARNING.into(),
+        }
+    );
+
     // A program that ended before it answered says why, even without a
     // trailing newline.
     let errand = read(Cli::Codex, Operation::Read, "error: no such server\n");
@@ -207,6 +222,23 @@ fn antigravity_reads_an_account_from_its_lines() {
         limit(Some("Claude and GPT models"), 300, 0.0, None),
     ];
     assert_eq!(errand.outcome(true).unwrap(), Outcome::Limits(limits));
+
+    // Antigravity also parses structured JSON quota reports when emitted.
+    let json_report = r#"{"limits":[{"covers":"Gemini","windowMinutes":10080,"remainingPercent":75.0,"resetsAt":"2026-12-03T07:14:07Z"}]}"#;
+    let errand = read(
+        Cli::Antigravity,
+        Operation::Read,
+        &format!("{json_report}\n"),
+    );
+    assert_eq!(
+        errand.outcome(true).unwrap(),
+        Outcome::Limits(vec![limit(
+            Some("Gemini"),
+            10_080,
+            0.25,
+            Some(1_796_282_047)
+        )])
+    );
 
     let asked = concat!(
         "Authentication required. Please visit the URL to log in:\n",

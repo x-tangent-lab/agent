@@ -16,7 +16,9 @@ A session:
 - Tell the caller of a one-shot run when to close the program's input: once the turn has ended.
 - Deny by itself, in a one-shot run, what the rules ask for: nobody is there to answer.
 - Refuse at once a request of the program that is not for a permission, so that the program never waits for an answer that will not come.
-- Say what the program of a CLI needs around it, whoever starts it: the destinations it must reach, the file that holds its login, the folder that holds its conversations, the environment that keeps it from updating itself, and the variables that would put its login elsewhere than under its home folder.
+- Say what the program of a CLI needs around it, whoever starts it: subscription and API destinations, API-key env vars, login file, conversations folder, settings and state paths under the home folder, auto-update disabling env, and variables stripped for isolated home folders (including desktop keyring isolation for Antigravity).
+- Manage saved sessions uniformly across all three CLIs: list saved sessions, read normalized transcripts (`Turn` / `Message` / `Event`), inspect exact on-disk files and disk usage, fork a saved session, and delete it cleanly.
+- Probe CLI installation, `--version`, and authentication mode (subscription first; pay-as-you-go API keys allowed and compatible with a discouragement warning).
 
 An errand, on the account that a home folder holds, the same for Claude Code, Codex and Antigravity:
 
@@ -81,12 +83,15 @@ How each CLI is set to ask before everything:
 
 ## The command
 
-`agent` is built on `clic` v1 and reads its description from TOML or JSON config files (`-c` / `--config`), `AGENT_*` environment variables, and CLI flags or bare `key=value` overrides, applied in order. `agent run` does a run, `agent terminal` opens the CLI's own screen, `agent models` lists available models and reasoning efforts, and `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder. Built-in `--help`, `--version`, `--print-config`, `--print-default-config`, `--unset` and `--completions` work across all subcommands.
+`agent` is built on `clic` v1 and reads its description from TOML or JSON config files (`-c` / `--config`), `AGENT_*` environment variables, and CLI flags or bare `key=value` overrides, applied in order. `agent run` does a run, `agent terminal` opens the CLI's own screen, `agent status` checks binary installation, version, and auth mode, `agent models` lists available models and reasoning efforts, `agent sessions list|read|fork|delete|files` manages saved sessions, and `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder. Built-in `--help`, `--version`, `--print-config`, `--print-default-config`, `--unset` and `--completions` work across all subcommands.
 
 ```text
 agent run -c agent.toml
 agent run -c agent.toml prompt="Which planet is the largest?" conversation.model=haiku
 agent terminal -c agent.toml --conversation.resume=0b0d
+agent status cli=claude-code
+agent models cli=codex
+agent sessions list cli=claude-code
 agent sign-in -c agent.toml home=agents/reviewer
 ```
 
@@ -138,7 +143,7 @@ A line that is not a request is said on the standard error, and the chat goes on
 
 The command ends with the status of the program (on Unix, 128 plus the signal number when terminated by a signal), with 2 on CLI usage errors, with 1 on config/validation errors or failed errands, and with 125 when it cannot start the program or write events. What the program writes on its standard error comes out on that of the command.
 
-An errand prints what came of it as one line of JSON: `"signed-in"`, `"signed-out"`, or the limits of the plan, as `{"limits":[{"covers":"Fable","window_minutes":10080,"used":0.73,"resets_at":1796191200}]}`. A limit that covers the whole plan covers `null`, and a window that has not started resets at `null`. A sign-in prints first where to sign in, as `{"link":{"url":"…","code":"75HG-QYFPV"}}`, with the code to type on the page, or `null` when the page gives one: the command then reads that code on its input. An errand that failed says why on the standard error, and the command ends with 1.
+An errand prints what came of it as one line of JSON: `"signed-in"`, `"signed-out"`, `{"api-key":{"source":"OPENAI_API_KEY","warning":"…"}}` (when authenticated via a discouraged API key), or the limits of the plan, as `{"limits":[{"covers":"Fable","window_minutes":10080,"used":0.73,"resets_at":1796191200}]}`. A limit that covers the whole plan covers `null`, and a window that has not started resets at `null`. A sign-in prints first where to sign in, as `{"link":{"url":"…","code":"75HG-QYFPV"}}`, with the code to type on the page, or `null` when the page gives one: the command then reads that code on its input. An errand that failed says why on the standard error, and the command ends with 1.
 
 ## What it does not do
 
@@ -146,8 +151,6 @@ An errand prints what came of it as one line of JSON: `"signed-in"`, `"signed-ou
 - Limit how long a run takes.
 - See what happens in the screen of a CLI, or decide what the agent does there.
 - Change the account of a home by itself, or copy a login from one home to another: Claude Code and Codex replace the token that renews a login each time they renew it, so that two copies log each other out.
-- Keep Antigravity's login in its home folder on a machine that runs a keyring, such as a desktop: it keeps it there, where every home finds the same one. A sandbox has none.
-- Keep the history of a conversation, or list, move or remove the conversations that a CLI keeps. It says which folder holds them, and they are the CLI's: how it lays them out there is not part of what it documents.
 - Confine what an allowed command does: it does all it does. That is the job of a sandbox around the program.
 - See what a CLI does without asking:
   - Codex reads and fetches only through commands, so its reads and fetches are asked as commands.

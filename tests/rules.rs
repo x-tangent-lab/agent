@@ -437,6 +437,49 @@ fn public_types_round_trip_through_pure_serde() {
         serde_json::from_str::<agent::ModelInfo>(&serde_json::to_string(&model).unwrap()).unwrap(),
         model
     );
+    let status = agent::CliStatus {
+        cli: Cli::ClaudeCode,
+        program: "claude".into(),
+        installed: true,
+        version: Some("2.1.337 (Claude Code)".into()),
+        auth: agent::AuthMode::ApiKey {
+            source: Some("ANTHROPIC_API_KEY".into()),
+            warning: agent::API_KEY_WARNING.into(),
+        },
+    };
+    assert_eq!(
+        serde_json::from_str::<agent::CliStatus>(&serde_json::to_string(&status).unwrap()).unwrap(),
+        status
+    );
+    let transcript = agent::Transcript {
+        info: agent::SessionInfo {
+            id: "s1".into(),
+            title: Some("Demo".into()),
+            cwd: Some("/work".into()),
+            created_at: Some(1_796_000_000),
+            updated_at: Some(1_796_000_010),
+            size_bytes: Some(128),
+        },
+        turns: vec![agent::Turn {
+            user: Some(agent::Message::text("hi")),
+            events: vec![Event::Text("hello".into())],
+        }],
+    };
+    assert_eq!(
+        serde_json::from_str::<agent::Transcript>(&serde_json::to_string(&transcript).unwrap())
+            .unwrap(),
+        transcript
+    );
+    let files = agent::SessionFiles {
+        id: "s1".into(),
+        paths: vec!["/home/.claude/projects/p/s1.jsonl".into()],
+        size_bytes: 128,
+    };
+    assert_eq!(
+        serde_json::from_str::<agent::SessionFiles>(&serde_json::to_string(&files).unwrap())
+            .unwrap(),
+        files
+    );
     for stream in [
         agent::Stream::Blocks,
         agent::Stream::Deltas,
