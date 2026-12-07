@@ -83,12 +83,12 @@ How each CLI is set to ask before everything:
 
 ## The command
 
-`agent` is built on `clic` v1 and reads its description from TOML or JSON config files (`-c` / `--config`), `AGENT_*` environment variables, and CLI flags or bare `key=value` overrides, applied in order. `agent run` does a run, `agent terminal` opens the CLI's own screen, `agent status` checks binary installation, version, and auth mode, `agent models` lists available models and reasoning efforts, `agent sessions list|read|fork|delete|files` manages saved sessions, and `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder. Built-in `--help`, `--version`, `--print-config`, `--print-default-config`, `--unset` and `--completions` work across all subcommands.
+`agent` is built on `clic` v1 and reads its description from TOML or JSON config files (`-c` / `--config`), `AGENT_*` environment variables, and CLI flags or bare `key=value` overrides, applied in order. `agent run` does a run, `agent terminal` opens the CLI's own screen, `agent status` checks binary installation, version, and auth mode, `agent models` lists available models and reasoning efforts, `agent sessions list|read|fork|delete|files` manages saved sessions, and `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder. On the CLI, every `conversation.*` key also has a non-exclusive top-level alias (`--model`/`-m`, `--effort`/`-e`, `--resume`/`-r`, `--fork-session`, `--instructions`, `--stream`, `--mcp-servers`, `--output-schema`, `--permissions`, `--used`), `--prompt` has `-p`, and built-in `--help`, `--version`, `--print-config`, `--print-default-config`, `--unset` and `--completions` work across all subcommands.
 
 ```text
 agent run -c agent.toml
-agent run -c agent.toml prompt="Which planet is the largest?" conversation.model=haiku
-agent terminal -c agent.toml --conversation.resume=0b0d
+agent run -c agent.toml -p "Which planet is the largest?" -m haiku
+agent terminal -c agent.toml -r 0b0d --fork-session
 agent status cli=claude-code
 agent models cli=codex
 agent sessions list cli=claude-code

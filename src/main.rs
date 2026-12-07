@@ -24,7 +24,21 @@ use clic::{Clic, ErrorKind, Path as ClicPath, Written, exit};
 
 /// Speak to the CLI of a coding agent through one interface.
 #[derive(Debug, Clic)]
-#[clic(name = "agent", version, overrides = "both")]
+#[clic(
+    name = "agent",
+    version,
+    overrides = "both",
+    remap("conversation.resume" => "resume", short = 'r'),
+    remap("conversation.fork" => "fork-session"),
+    remap("conversation.instructions" => "instructions"),
+    remap("conversation.model" => "model", short = 'm'),
+    remap("conversation.effort" => "effort", short = 'e'),
+    remap("conversation.stream" => "stream"),
+    remap("conversation.mcp_servers" => "mcp-servers"),
+    remap("conversation.output_schema" => "output-schema"),
+    remap("conversation.permissions" => "permissions"),
+    remap("conversation.used" => "used"),
+)]
 struct CliArgs {
     /// The coding agent CLI to speak to.
     cli: Cli,
@@ -41,6 +55,7 @@ struct CliArgs {
     /// Home folder where the CLI keeps its login and settings.
     home: Option<ClicPath>,
     /// One prompt for a one-shot run; omit to run a JSON chat.
+    #[clic(short = 'p')]
     prompt: Option<String>,
     /// Conversation settings.
     #[clic(default)]
