@@ -151,6 +151,7 @@ fn letting_go_of_a_chat_lets_its_turns_end_and_denies_what_is_asked() {
     speaker.ask(Request::Message("ask".into()));
     drop(speaker);
     let events: Vec<Event> = running.by_ref().collect();
+    assert!(!events.iter().any(|e| matches!(e, Event::Permission { .. })));
     assert_eq!(texts(&events), ["heard one of 3", "deny"]);
     assert_eq!(ended(&events, &End::Done), 2);
     assert_eq!(running.ended().unwrap().code(), Some(0));

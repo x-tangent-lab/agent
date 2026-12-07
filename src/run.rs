@@ -217,6 +217,7 @@ impl Run {
             asked: self.prompt.is_none().then_some((woken, asked)),
             over: false,
             asking: Vec::new(),
+            buffer: vec![0; 64 * 1024],
             stopped,
             events,
         };
@@ -612,6 +613,8 @@ struct Carrier {
     /// The requests for a permission that the caller was told of and has
     /// not answered, by their ids.
     asking: Vec<String>,
+    /// Reusable buffer for reading the program's output.
+    buffer: Vec<u8>,
     /// It ends when the caller lets go of the run.
     stopped: PipeReader,
     events: Sender<Event>,
@@ -777,8 +780,7 @@ impl Carrier {
         let Some(output) = &mut self.output else {
             return false;
         };
-        let mut bytes = vec![0; 64 * 1024];
-        let length = match output.read(&mut bytes) {
+        let length = match output.read(&mut self.buffer) {
             Ok(length @ 1..) => length,
             Err(error) if not_now(&error) => return false,
             Ok(0) | Err(_) => {
@@ -786,17 +788,19 @@ impl Carrier {
                 return false;
             }
         };
-        let reading = self.session.read(&bytes[..length]);
+        let reading = self.session.read(&self.buffer[..length]);
         self.give(reading.reply);
         for event in reading.events {
-            if let Event::Permission { id, .. } = &event {
-                if self.over {
+            match &event {
+                Event::Permission { id, .. } if self.over => {
                     // Nobody is left to answer.
                     let denial = self.session.answer(id, Decision::Deny);
                     self.give(denial);
-                } else {
-                    self.asking.push(id.clone());
+                    continue;
                 }
+                Event::Permission { id, .. } => self.asking.push(id.clone()),
+                Event::Ended(_) => self.asking.clear(),
+                _ => {}
             }
             // A caller that listens no more has let go of the run, or is
             // about to.
