@@ -33,6 +33,7 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
         open: open(conversation),
         thread: None,
         turn: None,
+        broken: false,
         waiting: Vec::new(),
         coming: 0,
         interrupt_waits: false,
@@ -196,6 +197,8 @@ struct Threaded {
     thread: Option<String>,
     /// The turn that runs.
     turn: Option<String>,
+    /// Whether opening the thread failed: no message can ever run.
+    broken: bool,
     /// The messages that wait for the thread to open.
     waiting: Vec<String>,
     /// How many messages were taken whose turn has not started.
@@ -251,12 +254,17 @@ impl Threaded {
                 match sent {
                     Sent::Turn => self.coming = self.coming.saturating_sub(1),
                     Sent::Initialize | Sent::Open => {
+                        self.broken = true;
                         self.coming = 0;
                         self.waiting.clear();
                     }
                 }
                 self.interrupt_waits &= self.coming > 0;
-                let reason = text(&message["error"], "message").to_owned();
+                let reason = if failed {
+                    text(&message["error"], "message").to_owned()
+                } else {
+                    "The program opened no thread.".to_owned()
+                };
                 events.push(Event::Ended(End::Failed(reason)));
             }
             (None, _) => events.push(Event::Other(message.clone())),
@@ -278,6 +286,7 @@ impl Threaded {
             }
             "turn/completed" => {
                 self.turn = None;
+                self.asked.clear();
                 let turn = &params["turn"];
                 events.push(Event::Ended(match text(turn, "status") {
                     "completed" => End::Done,
@@ -382,6 +391,9 @@ impl Chat for Threaded {
     }
 
     fn message(&mut self, text: &str) -> Vec<Value> {
+        if self.broken {
+            return Vec::new();
+        }
         self.coming += 1;
         match self.thread.clone() {
             Some(thread) => vec![self.turn_start(&thread, text)],
@@ -519,8 +531,11 @@ impl Items {
             .get(item)
             .and_then(|item| item["changes"].as_array());
         let paths = changes.into_iter().flatten().flat_map(|change| {
-            let moved = change["kind"]["move_path"].as_str();
-            [Some(text(change, "path")), moved].into_iter().flatten()
+            let path = change["path"].as_str().filter(|path| !path.is_empty());
+            let moved = change["kind"]["move_path"]
+                .as_str()
+                .filter(|path| !path.is_empty());
+            [path, moved].into_iter().flatten()
         });
         paths.map(PathBuf::from).collect()
     }

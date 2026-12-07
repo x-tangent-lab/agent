@@ -194,6 +194,7 @@ impl Chat for Streaming {
                 if kind == "result" {
                     self.working = self.working.saturating_sub(1);
                     self.interrupted = false;
+                    self.asked.clear();
                 }
             }
         }

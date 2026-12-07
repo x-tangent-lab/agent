@@ -165,6 +165,9 @@ fn nothing_is_asked_of_a_codex_thread_that_did_not_open() {
     let (events, replies) = read(&mut session, refusal);
     assert_eq!(events, [Event::Ended(End::Failed("no".to_owned()))]);
     assert_eq!(replies, Vec::<Value>::new());
+    assert!(!session.busy());
+    assert!(session.message("after").is_empty());
+    assert!(!session.busy());
 }
 
 /// An interrupt that waits for a turn is for that turn. When the turn does
@@ -304,7 +307,9 @@ fn an_antigravity_session_takes_messages_once_it_is_as_the_caller_asked() {
     let (events, replies) = read(&mut session, refusal);
     assert_eq!(events, [Event::Ended(End::Failed("no".to_owned()))]);
     assert_eq!(replies, Vec::<Value>::new());
+    assert!(!session.busy());
     assert!(session.message("second").is_empty());
+    assert!(!session.busy());
 }
 
 /// Antigravity sends what the agent writes and thinks in pieces, and marks
@@ -440,8 +445,8 @@ fn allowing_from_now_on_allows_the_same_action_without_asking() {
 
     // An action that names nothing would stand for all of its kind: it is
     // allowed this once, and asked again.
-    let mut session = chat(Cli::Acp);
-    open_acp(&mut session);
+    let mut session = chat(Cli::Antigravity);
+    open_antigravity(&mut session);
     let ask = |id: u64, call: Value| {
         let options = json!([{"optionId": "once", "kind": "allow_once"}]);
         let params = json!({"sessionId": "s", "toolCall": call, "options": options});
@@ -682,10 +687,7 @@ fn the_rules_answer_each_cli_by_the_action_it_asks_for() {
     let image = json!({"toolCallId": "t", "name": "generate_image", "kind": "other"});
     check(&mut antigravity, ask(4, image), None);
 
-    // An agent known by its protocol alone: by the kind that it names, and
-    // the places and the command that it gives.
-    let mut acp = session(Cli::Acp);
-    open_acp(&mut acp);
+    // Tools not known by name fall back to their kind, locations, and input.
     let call = |kind: &str, more: Value| {
         let mut call = json!({"toolCallId": "t", "kind": kind, "title": "something"});
         call.as_object_mut()
@@ -695,93 +697,29 @@ fn the_rules_answer_each_cli_by_the_action_it_asks_for() {
     };
     let place = |path: &str| json!({"locations": [{"path": path}]});
     check(
-        &mut acp,
-        ask(1, call("read", place("/work/a"))),
-        chosen(1, "once"),
+        &mut antigravity,
+        ask(5, call("read", place("/work/a"))),
+        chosen(5, "once"),
     );
     check(
-        &mut acp,
-        ask(2, call("edit", place("/work/secrets/a"))),
-        chosen(2, "no"),
+        &mut antigravity,
+        ask(6, call("edit", place("/work/secrets/a"))),
+        chosen(6, "no"),
     );
     let status = json!({"rawInput": {"command": "git status"}});
-    check(&mut acp, ask(3, call("execute", status)), chosen(3, "once"));
-    // What it does not say is asked.
-    check(&mut acp, ask(4, call("execute", json!({}))), None);
-    check(&mut acp, ask(5, call("read", json!({}))), None);
     check(
-        &mut acp,
-        ask(6, call("think", json!({}))),
-        chosen(6, "once"),
+        &mut antigravity,
+        ask(7, call("execute", status)),
+        chosen(7, "once"),
     );
-}
-
-/// Opens the session of an agent that is known by the protocol alone, and
-/// has the program take each of its settings. Returns the settings, as the
-/// option and its value, and what the session wrote once it was ready.
-fn open_acp(session: &mut Session) -> (Vec<(Value, Value)>, Vec<Value>) {
-    let opening = messages(&session.opening());
-    assert_eq!(opening[1]["method"], "session/new");
-    assert_eq!(opening[1]["params"], json!({"mcpServers": []}));
-    let opened = json!({"jsonrpc": "2.0", "id": opening[1]["id"], "result": {"sessionId": "s"}});
-    let (_, settings) = read(session, opened);
-    let mut released = Vec::new();
-    for setting in &settings {
-        let taken = json!({"jsonrpc": "2.0", "id": setting["id"], "result": {}});
-        released.extend(read(session, taken).1);
-    }
-    let option = |setting: &Value| {
-        let params = &setting["params"];
-        (params["configId"].clone(), params["value"].clone())
-    };
-    (settings.iter().map(option).collect(), released)
-}
-
-/// An agent that is known by the protocol alone gets what the protocol has
-/// a word for: a model and an effort, as the options that it names. It gets
-/// no argument and nothing of another agent's own. The instructions, which
-/// the protocol has no place for, are the start of the first message of a
-/// new conversation, and of that one only.
-#[test]
-fn an_agent_known_by_its_protocol_gets_what_the_protocol_names() {
-    let conversation = Conversation {
-        instructions: Some("Be brief.".into()),
-        model: Some("small".into()),
-        effort: Some("high".into()),
-        ..Conversation::default()
-    };
-    let folder = Path::new(FOLDER);
-    let mut session = Session::new(Cli::Acp, Mode::Chat, &conversation, folder);
-    assert!(session.arguments().is_empty());
-    assert!(session.message("hello").is_empty());
-    let (settings, released) = open_acp(&mut session);
-    assert_eq!(
-        settings,
-        [
-            (json!("model"), json!("small")),
-            (json!("thought_level"), json!("high"))
-        ]
+    // What it does not say is asked.
+    check(&mut antigravity, ask(8, call("execute", json!({}))), None);
+    check(&mut antigravity, ask(9, call("read", json!({}))), None);
+    check(
+        &mut antigravity,
+        ask(10, call("think", json!({}))),
+        chosen(10, "once"),
     );
-    let said = |message: &Value| message["params"]["prompt"][0]["text"].clone();
-    assert_eq!(said(&released[0]), "Be brief.\n\nhello");
-    assert_eq!(said(&messages(&session.message("again"))[0]), "again");
-
-    // A conversation that is resumed has had its instructions.
-    let resumed = Conversation {
-        resume: Some("s".into()),
-        ..conversation
-    };
-    let mut session = Session::new(Cli::Acp, Mode::Chat, &resumed, folder);
-    let opening = messages(&session.opening());
-    let opened = json!({"jsonrpc": "2.0", "id": opening[1]["id"], "result": {}});
-    let (_, settings) = read(&mut session, opened);
-    for setting in &settings {
-        read(
-            &mut session,
-            json!({"jsonrpc": "2.0", "id": setting["id"], "result": {}}),
-        );
-    }
-    assert_eq!(said(&messages(&session.message("hello"))[0]), "hello");
 }
 
 /// The count of tokens covers the whole conversation. What a CLI counts for

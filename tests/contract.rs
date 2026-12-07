@@ -68,15 +68,6 @@ fn antigravity() {
     check(Cli::Antigravity, "gemini-3.8-flash", Duration::from_secs(2));
 }
 
-/// An agent that the library knows by its protocol alone. Antigravity's
-/// program stands for one here: it is started on the protocol by an
-/// argument of the caller, and spoken to with nothing of its own.
-#[test]
-#[ignore = "needs Antigravity installed and signed in, and uses tokens"]
-fn acp() {
-    check(Cli::Acp, "gemini-3.8-flash", Duration::from_secs(2));
-}
-
 /// The home of a CLI is signed in, and its plan has limits, each with a
 /// share used of at most the whole. A home that holds nothing is signed
 /// out.
@@ -112,7 +103,7 @@ fn binary(cli: Cli) -> String {
     let (variable, usual) = match cli {
         Cli::ClaudeCode => ("AGENT_CLAUDE", "claude"),
         Cli::Codex => ("AGENT_CODEX", "codex"),
-        Cli::Antigravity | Cli::Acp => ("AGENT_ANTIGRAVITY", "agy"),
+        Cli::Antigravity => ("AGENT_ANTIGRAVITY", "agy"),
     };
     env::var(variable).unwrap_or_else(|_| usual.to_owned())
 }
@@ -335,12 +326,6 @@ impl Program {
         name: &str,
     ) -> Program {
         let session = Session::new(cli, mode, conversation, folder);
-        // What makes the program speak the protocol, when the library does
-        // not say it.
-        let more: &[&str] = match cli {
-            Cli::Acp => &["acp"],
-            _ => &[],
-        };
         let mut command = Command::new(binary(cli));
         if !session.files().is_empty() {
             let home = home(cli).expect("AGENT_ANTIGRAVITY_HOME names a home folder");
@@ -353,7 +338,6 @@ impl Program {
         }
         let mut child = command
             .args(session.arguments())
-            .args(more)
             .current_dir(folder)
             // A program that updates itself in the middle of a check would
             // not be the one that is checked.

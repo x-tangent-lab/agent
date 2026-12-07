@@ -33,8 +33,7 @@ pub struct Run {
     pub cli: Cli,
     /// The program of the CLI: a path, or a name that is looked for where
     /// the system looks for programs. `None` is the one that its makers
-    /// install, by its name, which an agent known by its protocol alone does
-    /// not have.
+    /// install, by its name.
     #[cfg_attr(feature = "serde", serde(default))]
     #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::read::program"))]
     pub program: Option<PathBuf>,
@@ -194,7 +193,7 @@ impl Run {
                 let (carrier, group) = given.recv().map_err(io::Error::other)?;
                 carrier.run(group)
             })?;
-        let mut program = self.command(session.arguments())?;
+        let mut program = self.command(session.arguments());
         program
             .args(&self.arguments)
             .stdin(Stdio::piped())
@@ -217,6 +216,7 @@ impl Run {
             asked: self.prompt.is_none().then_some((woken, asked)),
             over: false,
             asking: Vec::new(),
+            buffer: vec![0; 64 * 1024],
             stopped,
             events,
         };
@@ -234,26 +234,20 @@ impl Run {
 
 impl Run {
     /// The program that the run starts: the one it names, or the one of its
-    /// CLI. `None` for an agent known by its protocol alone that names
-    /// none.
-    pub fn binary(&self) -> Option<PathBuf> {
-        let installed = || self.cli.program().map(PathBuf::from);
-        self.program.clone().or_else(installed)
+    /// CLI.
+    pub fn binary(&self) -> PathBuf {
+        self.program
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(self.cli.program()))
     }
 
     /// The program with these arguments, in the folder, the home folder and
     /// the environment of the run, with what keeps it from updating itself.
     /// A home folder that the run names is the one where it keeps all it
     /// keeps.
-    fn command(
-        &self,
-        arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
-    ) -> io::Result<Command> {
+    fn command(&self, arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Command {
         let needs = self.cli.needs();
-        let binary = self.binary().ok_or_else(|| {
-            io::Error::other("an agent known by its protocol alone needs its program")
-        })?;
-        let mut program = Command::new(binary);
+        let mut program = Command::new(self.binary());
         program
             .args(arguments)
             .envs(needs.no_update.iter().copied())
@@ -267,7 +261,7 @@ impl Run {
         if let Some(cwd) = &self.cwd {
             program.current_dir(cwd);
         }
-        Ok(program)
+        program
     }
 
     /// Opens the CLI's own screen in the terminal of the caller, for the
@@ -280,7 +274,7 @@ impl Run {
             .cli
             .screen(&self.conversation)
             .map_err(io::Error::other)?;
-        let mut program = self.command(arguments)?;
+        let mut program = self.command(arguments);
         program.args(&self.arguments).status()
     }
 
@@ -290,12 +284,9 @@ impl Run {
     /// program writes on its standard error is read with what it writes on
     /// its standard output.
     pub fn errand(&self, operation: Operation) -> io::Result<Doing> {
-        let Some(errand) = Errand::new(self.cli, operation) else {
-            let none = "has no errand on an account that the library knows of";
-            return Err(io::Error::other(format!("{:?} {none}", self.cli)));
-        };
+        let errand = Errand::new(self.cli, operation);
         let (mut output, written) = pipe()?;
-        let mut program = self.command(errand.arguments())?;
+        let mut program = self.command(errand.arguments());
         program
             .stdin(Stdio::piped())
             .stdout(written.try_clone()?)
@@ -612,6 +603,8 @@ struct Carrier {
     /// The requests for a permission that the caller was told of and has
     /// not answered, by their ids.
     asking: Vec<String>,
+    /// Reusable buffer for reading the program's output.
+    buffer: Vec<u8>,
     /// It ends when the caller lets go of the run.
     stopped: PipeReader,
     events: Sender<Event>,
@@ -777,8 +770,7 @@ impl Carrier {
         let Some(output) = &mut self.output else {
             return false;
         };
-        let mut bytes = vec![0; 64 * 1024];
-        let length = match output.read(&mut bytes) {
+        let length = match output.read(&mut self.buffer) {
             Ok(length @ 1..) => length,
             Err(error) if not_now(&error) => return false,
             Ok(0) | Err(_) => {
@@ -786,17 +778,19 @@ impl Carrier {
                 return false;
             }
         };
-        let reading = self.session.read(&bytes[..length]);
+        let reading = self.session.read(&self.buffer[..length]);
         self.give(reading.reply);
         for event in reading.events {
-            if let Event::Permission { id, .. } = &event {
-                if self.over {
+            match &event {
+                Event::Permission { id, .. } if self.over => {
                     // Nobody is left to answer.
                     let denial = self.session.answer(id, Decision::Deny);
                     self.give(denial);
-                } else {
-                    self.asking.push(id.clone());
+                    continue;
                 }
+                Event::Permission { id, .. } => self.asking.push(id.clone()),
+                Event::Ended(_) => self.asking.clear(),
+                _ => {}
             }
             // A caller that listens no more has let go of the run, or is
             // about to.

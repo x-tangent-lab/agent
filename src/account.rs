@@ -81,7 +81,7 @@ pub(crate) struct Way {
 }
 
 /// What the program of an errand wrote.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Heard {
     /// Its lines, without what a terminal reads as an escape.
     pub lines: Vec<String>,
@@ -165,28 +165,24 @@ pub(crate) fn seconds(time: &str) -> Option<u64> {
 
 impl Errand {
     /// Prepares an errand on the account of a home folder with this CLI.
-    /// It is `None` for an agent that the library knows by its protocol
-    /// alone, which names no way to sign in from afar or to read the limits
-    /// of a plan.
-    pub fn new(cli: Cli, operation: Operation) -> Option<Errand> {
+    pub fn new(cli: Cli, operation: Operation) -> Errand {
         let way = match cli {
             Cli::ClaudeCode => claude::errand(operation),
             Cli::Codex => codex::errand(operation),
             Cli::Antigravity => antigravity::errand(operation),
-            Cli::Acp => return None,
         };
         let requests = way
             .opening
             .iter()
             .filter_map(|message| message["id"].as_u64());
-        Some(Errand {
+        Errand {
             operation,
             waiting: requests.collect(),
             way,
             heard: Heard::default(),
             unread: Vec::new(),
             link: None,
-        })
+        }
     }
 
     /// The arguments to start the program with. Which binary to start is
@@ -212,17 +208,13 @@ impl Errand {
 
     /// Takes one line of the program.
     fn hear(&mut self, line: &str) {
-        if let Ok(message) = serde_json::from_str::<Value>(line) {
-            let answered = message["id"]
-                .as_u64()
-                .filter(|_| message.get("method").is_none());
-            if let Some(id) = answered.filter(|id| self.waiting.contains(id)) {
-                self.waiting.retain(|waiting| *waiting != id);
-                self.heard.answers.insert(id, message);
-                return;
-            }
+        if let Some(id) = record(line, &self.waiting, &mut self.heard) {
+            self.waiting.retain(|waiting| *waiting != id);
+            return;
         }
-        let line = plain(line);
+        let Some(line) = self.heard.lines.last() else {
+            return;
+        };
         if self.operation == Operation::SignIn {
             match &mut self.link {
                 None => {
@@ -241,7 +233,6 @@ impl Errand {
                 Some(_) => {}
             }
         }
-        self.heard.lines.push(line);
     }
 
     /// Where to sign in, once the program of a sign-in has said it. When
@@ -275,8 +266,30 @@ impl Errand {
     /// What came of the errand, once its program has ended, by what it
     /// wrote and whether it ended well. The error says why it failed.
     pub fn outcome(&self, succeeded: bool) -> Result<Outcome, String> {
-        (self.way.outcome)(&self.heard, succeeded)
+        if self.unread.is_empty() {
+            return (self.way.outcome)(&self.heard, succeeded);
+        }
+        let mut heard = self.heard.clone();
+        let line = String::from_utf8_lossy(&self.unread);
+        record(&line, &self.waiting, &mut heard);
+        (self.way.outcome)(&heard, succeeded)
     }
+}
+
+/// Records one line of the program: as the answer to a waiting request,
+/// returning its id, or as a plain line of output.
+fn record(line: &str, waiting: &[u64], heard: &mut Heard) -> Option<u64> {
+    if let Ok(message) = serde_json::from_str::<Value>(line) {
+        let answered = message["id"]
+            .as_u64()
+            .filter(|_| message.get("method").is_none());
+        if let Some(id) = answered.filter(|id| waiting.contains(id)) {
+            heard.answers.insert(id, message);
+            return Some(id);
+        }
+    }
+    heard.lines.push(plain(line));
+    None
 }
 
 /// A line without what a terminal reads as an escape: a colour, or the

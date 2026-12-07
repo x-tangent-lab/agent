@@ -140,6 +140,9 @@ impl Permissions {
             ruled(&|covers| matches!(covers, Covers::Read(under) if within(&path, under, folder)))
         };
         let decided = match action {
+            Action::Read(path) if path.as_os_str().is_empty() => {
+                ruled(&|covers| matches!(covers, Covers::Read(None)))
+            }
             Action::Read(path) => reading(path),
             // What the folder holds may be shown: a rule that denies or asks
             // for anything in it counts too.
@@ -154,10 +157,14 @@ impl Permissions {
             }
             Action::Write(paths) => {
                 let written = paths.iter().map(|path| {
-                    let path = placed(folder, path);
-                    let covered = ruled(&|covers| {
-                        matches!(covers, Covers::Write(under) if within(&path, under, folder))
-                    });
+                    let covered = if path.as_os_str().is_empty() {
+                        ruled(&|covers| matches!(covers, Covers::Write(None)))
+                    } else {
+                        let path = placed(folder, path);
+                        ruled(&|covers| {
+                            matches!(covers, Covers::Write(under) if within(&path, under, folder))
+                        })
+                    };
                     covered.unwrap_or(Ruling::Ask)
                 });
                 written.max()
@@ -177,17 +184,25 @@ impl Permissions {
                     covered.max(wary.then_some(Ruling::Ask))
                 }
             },
-            Action::Fetch(url) => {
-                let host = host(url);
-                ruled(&|covers| match covers {
+            Action::Fetch(url) => match host(url) {
+                Some(host) => ruled(&|covers| match covers {
                     Covers::Fetch(None) => true,
-                    Covers::Fetch(Some(domain)) => host.as_deref().is_some_and(|host| {
+                    Covers::Fetch(Some(domain)) => {
+                        let domain = domain.strip_suffix('.').unwrap_or(domain);
                         let domain = domain.to_ascii_lowercase();
                         host == domain || host.ends_with(&format!(".{domain}"))
-                    }),
+                    }
                     _ => false,
-                })
-            }
+                }),
+                None => {
+                    let wary = rules.iter().any(|rule| {
+                        rule.decision != Ruling::Allow
+                            && matches!(rule.covers, Covers::Fetch(Some(_)))
+                    });
+                    let covered = ruled(&|covers| matches!(covers, Covers::Fetch(None)));
+                    covered.max(wary.then_some(Ruling::Ask))
+                }
+            },
             Action::Search(_) if search => Some(Ruling::Allow),
             Action::Search(_) => Some(Ruling::Deny),
             Action::Mcp { server, tool } => ruled(&|covers| match covers {
@@ -284,9 +299,9 @@ pub(crate) fn plain(line: &str) -> Option<Vec<String>> {
     (!words.is_empty()).then_some(words)
 }
 
-/// The host that a URL names, in lower case. `None` for a URL that holds
-/// what programs read in different ways, such as a backslash, which some
-/// read as a slash.
+/// The host that a URL names, in lower case, without a trailing root dot.
+/// `None` for a URL that holds what programs read in different ways, such
+/// as a backslash, multiple `@` in the authority, or malformed brackets.
 fn host(url: &str) -> Option<String> {
     let odd =
         |character: char| character == '\\' || character.is_whitespace() || character.is_control();
@@ -295,10 +310,21 @@ fn host(url: &str) -> Option<String> {
     }
     let (_, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
-    let host = authority.rsplit('@').next()?;
+    let host = match authority.split_once('@') {
+        Some((_, after)) if after.contains('@') => return None,
+        Some((_, after)) => after,
+        None => authority,
+    };
     let host = match host.strip_prefix('[') {
-        Some(bracketed) => bracketed.split(']').next()?,
+        Some(bracketed) => {
+            let (addr, tail) = bracketed.split_once(']')?;
+            if !tail.is_empty() && !tail.starts_with(':') {
+                return None;
+            }
+            addr
+        }
         None => host.split(':').next()?,
     };
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    let host = host.strip_suffix('.').unwrap_or(host);
+    (!host.is_empty() && !host.ends_with('.')).then(|| host.to_ascii_lowercase())
 }
