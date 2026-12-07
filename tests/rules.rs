@@ -71,6 +71,23 @@ fn a_path_covers_what_it_names_and_what_lies_in_it_by_whole_names() {
             (write(&["src/a.rs", "src/b.rs"]), Ruling::Allow),
             (write(&["src/a.rs", "/tmp/b.rs"]), Ruling::Ask),
             (write(&[]), Ruling::Ask),
+            // An empty read or write path is not the folder of the conversation.
+            (read(""), Ruling::Ask),
+            (write(&[""]), Ruling::Ask),
+            (write(&["src/a.rs", ""]), Ruling::Ask),
+        ],
+    );
+    let untargeted = [
+        rule(Covers::Read(None), Ruling::Allow),
+        rule(Covers::Write(None), Ruling::Allow),
+    ];
+    decided(
+        &untargeted,
+        false,
+        &[
+            (read(""), Ruling::Allow),
+            (write(&[""]), Ruling::Allow),
+            (write(&[]), Ruling::Ask),
         ],
     );
 }
@@ -198,6 +215,7 @@ fn a_domain_covers_itself_and_its_subdomains_and_nothing_else() {
             (fetch("http://docs.example.org:8080/a?b#c"), Ruling::Allow),
             (fetch("https://user@example.org/"), Ruling::Allow),
             (fetch("https://ads.example.org/x"), Ruling::Deny),
+            (fetch("https://ads.example.org./x"), Ruling::Deny),
             (fetch("https://deep.ads.example.org/x"), Ruling::Deny),
             (fetch("https://badexample.org/"), Ruling::Ask),
             (fetch("https://example.org.evil.net/"), Ruling::Ask),
@@ -206,10 +224,36 @@ fn a_domain_covers_itself_and_its_subdomains_and_nothing_else() {
             // What programs read in different ways is asked.
             (fetch("https://evil.net\\@example.org/"), Ruling::Ask),
             (fetch("https://example.org\\.evil.net/"), Ruling::Ask),
+            (fetch("https://user@evil.net@example.org/"), Ruling::Ask),
+            (fetch("https://[example.org]evil.net/"), Ruling::Ask),
+            (fetch("https://[example.org/"), Ruling::Ask),
+            (fetch("https://example.org../"), Ruling::Ask),
             (fetch("https://evil.net example.org/"), Ruling::Ask),
             (fetch("https://example.org/\n"), Ruling::Ask),
             (fetch("example.org"), Ruling::Ask),
             (fetch(""), Ruling::Ask),
+        ],
+    );
+
+    // Beside a rule that denies a domain, a trailing dot still hits that
+    // rule, and an ambiguous URL is asked rather than allowed by a rule
+    // that has no domain.
+    let wary = [
+        rule(Covers::Fetch(None), Ruling::Allow),
+        rule(Covers::Fetch(Some("ads.example.org".into())), Ruling::Deny),
+    ];
+    decided(
+        &wary,
+        false,
+        &[
+            (fetch("https://example.org/page"), Ruling::Allow),
+            (fetch("https://ads.example.org./x"), Ruling::Deny),
+            (fetch("https://ads.example.org\\@example.org/"), Ruling::Ask),
+            (
+                fetch("https://user@ads.example.org@example.org/"),
+                Ruling::Ask,
+            ),
+            (fetch("https://[example.org]evil.net/"), Ruling::Ask),
         ],
     );
 }

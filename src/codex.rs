@@ -519,8 +519,11 @@ impl Items {
             .get(item)
             .and_then(|item| item["changes"].as_array());
         let paths = changes.into_iter().flatten().flat_map(|change| {
-            let moved = change["kind"]["move_path"].as_str();
-            [Some(text(change, "path")), moved].into_iter().flatten()
+            let path = change["path"].as_str().filter(|path| !path.is_empty());
+            let moved = change["kind"]["move_path"]
+                .as_str()
+                .filter(|path| !path.is_empty());
+            [path, moved].into_iter().flatten()
         });
         paths.map(PathBuf::from).collect()
     }
