@@ -60,12 +60,43 @@ enum Subcommand {
     Status,
     /// List available models and supported reasoning effort levels.
     Models,
+    /// Manage saved sessions (list, read, fork, delete, files).
+    Sessions {
+        #[clic(subcommand)]
+        action: SessionCommand,
+    },
     /// Sign in the account of the home folder.
     SignIn,
     /// Read account sign-in status and plan limits.
     Account,
     /// Sign out the account of the home folder.
     SignOut,
+}
+
+#[derive(Debug, Clic)]
+enum SessionCommand {
+    /// List saved sessions in the home folder.
+    List,
+    /// Read a saved session's transcript as unified turns.
+    Read {
+        /// Id of the saved session.
+        id: String,
+    },
+    /// Fork a saved session into a new session id.
+    Fork {
+        /// Id of the saved session to fork.
+        id: String,
+    },
+    /// Delete a saved session and its on-disk files.
+    Delete {
+        /// Id of the saved session to delete.
+        id: String,
+    },
+    /// List the exact on-disk files and byte size of a saved session.
+    Files {
+        /// Id of the saved session.
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Clic)]
@@ -537,7 +568,8 @@ fn main() -> ExitCode {
             .map(status)
             .map_err(|error| failed(&run, error).into()),
         Subcommand::Status => print_json(&run.status()),
-        Subcommand::Models => list_models(&run),
+        Subcommand::Models => report(&run, run.models()),
+        Subcommand::Sessions { action } => sessions_cmd(&run, action),
         Subcommand::SignIn => errand(&run, Operation::SignIn),
         Subcommand::Account => errand(&run, Operation::Read),
         Subcommand::SignOut => errand(&run, Operation::SignOut),
@@ -556,10 +588,30 @@ fn print_json(value: &impl serde::Serialize) -> Result<u8, Box<dyn Error>> {
     Ok(exit::OK)
 }
 
-/// Queries the models available from the CLI and prints them as a line of JSON.
-fn list_models(run: &Run) -> Result<u8, Box<dyn Error>> {
-    match run.models() {
-        Ok(models) => print_json(&models),
+/// Runs a `sessions` subcommand and prints its JSON result.
+fn sessions_cmd(run: &Run, action: SessionCommand) -> Result<u8, Box<dyn Error>> {
+    match action {
+        SessionCommand::List => report(run, run.sessions()),
+        SessionCommand::Read { id } => report(run, run.session_read(&id)),
+        SessionCommand::Fork { id } => {
+            #[derive(serde::Serialize)]
+            struct Forked {
+                id: String,
+            }
+            report(run, run.session_fork(&id).map(|id| Forked { id }))
+        }
+        SessionCommand::Delete { id } => report(run, run.session_delete(&id)),
+        SessionCommand::Files { id } => report(run, run.session_files(&id)),
+    }
+}
+
+/// Prints a fallible library result as JSON, mapping `ErrandFailed` to exit 1.
+fn report<T: serde::Serialize>(
+    run: &Run,
+    result: Result<T, AgentError>,
+) -> Result<u8, Box<dyn Error>> {
+    match result {
+        Ok(value) => print_json(&value),
         Err(AgentError::ErrandFailed(reason)) => {
             eprintln!("agent: {reason}");
             Ok(exit::ERROR)

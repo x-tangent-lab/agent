@@ -140,7 +140,7 @@ fn files(search: bool) -> Vec<(PathBuf, Vec<u8>)> {
 /// Antigravity gives it, or by the kind and places of the call for a tool
 /// not known by name. `None` for a tool that acts on nothing outside the
 /// conversation.
-fn action(call: &Value) -> Option<Action> {
+pub(crate) fn action(call: &Value) -> Option<Action> {
     let raw = &call["rawInput"];
     let given = |fields: &[&str]| {
         let mut given = fields.iter().map(|field| text(raw, field));
@@ -698,7 +698,7 @@ fn chosen(id: &Value, options: &Value, allow: bool) -> Value {
 }
 
 /// The name of the tool that a tool call uses.
-fn tool(call: &Value) -> &str {
+pub(crate) fn tool(call: &Value) -> &str {
     let names = ["name", "kind", "title"].map(|field| text(call, field));
     names
         .into_iter()
@@ -707,7 +707,7 @@ fn tool(call: &Value) -> &str {
 }
 
 /// What a tool call is given.
-fn input(call: &Value) -> &Value {
+pub(crate) fn input(call: &Value) -> &Value {
     match &call["rawInput"] {
         Value::Null => &call["args"],
         input => input,
@@ -716,7 +716,7 @@ fn input(call: &Value) -> &Value {
 
 /// File edits carried by an Antigravity tool call, from ACP diff content or
 /// Antigravity's raw tool input.
-fn diffs(update: &Value) -> Vec<Diff> {
+pub(crate) fn diffs(update: &Value) -> Vec<Diff> {
     let mut found: Vec<Diff> = update["content"]
         .as_array()
         .into_iter()
@@ -870,7 +870,7 @@ fn questions_from_params(params: &Value) -> Vec<Question> {
 }
 
 /// A plan built from Antigravity's `update_steps` tool input.
-fn plan_from_steps(raw: &Value) -> Option<Plan> {
+pub(crate) fn plan_from_steps(raw: &Value) -> Option<Plan> {
     let steps = raw["steps"].as_array()?;
     let steps = steps
         .iter()
@@ -886,7 +886,7 @@ fn plan_from_steps(raw: &Value) -> Option<Plan> {
 }
 
 /// What the use of a tool gave: the text it shows, or the output it kept.
-fn output(update: &Value) -> String {
+pub(crate) fn output(update: &Value) -> String {
     let shown = update["content"].as_array().into_iter().flatten();
     let texts: Vec<&str> = shown
         .map(|part| text(&part["content"], "text"))

@@ -134,7 +134,7 @@ pub(crate) fn options(conversation: &Conversation) -> Vec<String> {
 
 /// The action that the use of a tool stands for, or `None` for a tool that
 /// acts on nothing outside the conversation.
-fn action(tool: &str, input: &Value) -> Option<Action> {
+pub(crate) fn action(tool: &str, input: &Value) -> Option<Action> {
     let path = |field: &str| PathBuf::from(text(input, field));
     Some(match tool {
         "Read" => Action::Read(path("file_path")),
@@ -505,7 +505,7 @@ fn questions_from_input(input: &Value) -> Vec<Question> {
 }
 
 /// A plan built from Claude Code's `TodoWrite` tool input.
-fn plan_from_todos(input: &Value) -> Option<Plan> {
+pub(crate) fn plan_from_todos(input: &Value) -> Option<Plan> {
     let todos = input["todos"].as_array()?;
     let steps = todos
         .iter()
@@ -556,7 +556,7 @@ fn context(result: &Value, model: Option<&str>) -> Option<Context> {
 }
 
 /// File edits carried by a Claude Code tool call, if any.
-fn diffs(tool: &str, input: &Value) -> Vec<Diff> {
+pub(crate) fn diffs(tool: &str, input: &Value) -> Vec<Diff> {
     let path = text(input, "file_path");
     if path.is_empty() {
         return Vec::new();
@@ -590,7 +590,7 @@ fn diffs(tool: &str, input: &Value) -> Vec<Diff> {
 }
 
 /// The text of a tool's result, which is a text or a list of blocks.
-fn output(content: &Value) -> String {
+pub(crate) fn output(content: &Value) -> String {
     match content {
         Value::String(output) => output.clone(),
         Value::Array(blocks) => {

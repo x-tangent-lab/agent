@@ -760,7 +760,7 @@ fn changed_paths(item: &Value) -> Vec<PathBuf> {
 }
 
 /// The unified action for a Codex tool item.
-fn item_action(kind: &str, item: &Value) -> Action {
+pub(crate) fn item_action(kind: &str, item: &Value) -> Action {
     match kind {
         "commandExecution" => Action::Command(script(text(item, "command"))),
         "fileChange" => Action::Write(changed_paths(item)),
@@ -774,7 +774,7 @@ fn item_action(kind: &str, item: &Value) -> Action {
 }
 
 /// File edits carried by a Codex `fileChange` item.
-fn item_diffs(kind: &str, item: &Value) -> Vec<Diff> {
+pub(crate) fn item_diffs(kind: &str, item: &Value) -> Vec<Diff> {
     if kind != "fileChange" {
         return Vec::new();
     }
@@ -799,7 +799,7 @@ fn item_diffs(kind: &str, item: &Value) -> Vec<Diff> {
 }
 
 /// The reasoning an item shows: a text, or the parts of a summary.
-fn reasoning(item: &Value) -> String {
+pub(crate) fn reasoning(item: &Value) -> String {
     let parts: Vec<&str> = item["summary"]
         .as_array()
         .into_iter()
@@ -815,7 +815,7 @@ fn reasoning(item: &Value) -> String {
 
 /// What the use of a tool gave: the output of a command, or the result or
 /// the error of another tool.
-fn output(item: &Value) -> String {
+pub(crate) fn output(item: &Value) -> String {
     if let Some(output) = item["aggregatedOutput"].as_str() {
         return output.to_owned();
     }
@@ -830,7 +830,7 @@ fn output(item: &Value) -> String {
 }
 
 /// Whether the use of a tool failed, or was refused.
-fn failed(item: &Value) -> bool {
+pub(crate) fn failed(item: &Value) -> bool {
     let code = item["exitCode"].as_i64();
     text(item, "status") != "completed" || code.is_some_and(|code| code != 0)
 }

@@ -15,6 +15,7 @@ mod os;
 mod rules;
 #[cfg(feature = "run")]
 mod run;
+mod sessions;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -28,6 +29,11 @@ pub use crate::models::{ModelInfo, Models};
 pub use crate::rules::{Action, Covers, Permissions, Rule, Ruling};
 #[cfg(feature = "run")]
 pub use crate::run::{Doing, Request, Run, Running, Speaker};
+pub use crate::sessions::{
+    SessionFiles, SessionInfo, Transcript, Turn, parse_antigravity_list, parse_antigravity_load,
+    parse_claude_transcript, parse_codex_list, parse_codex_transcript, session_files,
+    validate_session_id,
+};
 
 /// Errors returned by the library.
 #[non_exhaustive]

@@ -15,8 +15,15 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::{env, fs, io};
 
+use serde_json::{Value, json};
+
 use crate::account::{API_KEY_WARNING, AuthMode, CliStatus, plain};
+use crate::json::text;
 use crate::os;
+use crate::sessions::{
+    self, SessionFiles, SessionInfo, Transcript, parse_antigravity_list, parse_antigravity_load,
+    parse_codex_list, parse_codex_transcript, validate_session_id,
+};
 use crate::{
     Cli, Conversation, Decision, Errand, Error, Event, Link, Message, Mode, ModelInfo, Models,
     Operation, Outcome, Session,
@@ -336,6 +343,285 @@ impl Run {
         }
         AuthMode::SignedOut
     }
+
+    /// Lists saved sessions for this CLI and home folder.
+    pub fn sessions(&self) -> Result<Vec<SessionInfo>, Error> {
+        match self.cli {
+            Cli::ClaudeCode => sessions::claude_list(&self.require_home()?),
+            Cli::Codex => {
+                let opening =
+                    codex_rpc(json!({"id": 1, "method": "thread/list", "params": {"limit": 100}}));
+                let (response, _) = self.run_rpc(&["app-server"], &opening, 1)?;
+                parse_codex_list(&response)
+            }
+            Cli::Antigravity => {
+                let opening = acp_rpc("session/list", json!({}));
+                let (response, _) = self.run_rpc(&["acp"], &opening, 1)?;
+                let mut list = parse_antigravity_list(&response)?;
+                if let Some(home) = self.effective_home() {
+                    for item in &mut list {
+                        if let Ok(files) =
+                            sessions::session_files(Cli::Antigravity, &home, &item.id)
+                            && !files.paths.is_empty()
+                        {
+                            item.size_bytes = Some(files.size_bytes);
+                        }
+                    }
+                }
+                Ok(list)
+            }
+        }
+    }
+
+    /// Reads the saved conversation history of session `id` as a unified
+    /// [`Transcript`].
+    pub fn session_read(&self, id: &str) -> Result<Transcript, Error> {
+        validate_session_id(id)?;
+        match self.cli {
+            Cli::ClaudeCode => sessions::claude_read(&self.require_home()?, id),
+            Cli::Codex => {
+                let opening = codex_rpc(json!({
+                    "id": 1,
+                    "method": "thread/read",
+                    "params": {"threadId": id, "includeTurns": true},
+                }));
+                let (response, _) = self.run_rpc(&["app-server"], &opening, 1)?;
+                parse_codex_transcript(&response)
+            }
+            Cli::Antigravity => {
+                let opening = acp_rpc("session/load", json!({"sessionId": id, "mcpServers": []}));
+                let (response, notifications) = self.run_rpc(&["acp"], &opening, 1)?;
+                if let Some(error) = response.get("error") {
+                    let msg = text(error, "message");
+                    return Err(Error::ErrandFailed(if msg.is_empty() {
+                        error.to_string()
+                    } else {
+                        msg.to_owned()
+                    }));
+                }
+                let size_bytes = self
+                    .effective_home()
+                    .and_then(|home| sessions::session_files(Cli::Antigravity, &home, id).ok())
+                    .filter(|f| !f.paths.is_empty())
+                    .map(|f| f.size_bytes);
+                let info = SessionInfo {
+                    id: id.to_owned(),
+                    title: None,
+                    cwd: None,
+                    created_at: None,
+                    updated_at: None,
+                    size_bytes,
+                };
+                Ok(parse_antigravity_load(id, &notifications, Some(info)))
+            }
+        }
+    }
+
+    /// Forks saved session `id` into a new session and returns the new
+    /// session's id.
+    pub fn session_fork(&self, id: &str) -> Result<String, Error> {
+        validate_session_id(id)?;
+        match self.cli {
+            Cli::ClaudeCode => sessions::claude_fork(&self.require_home()?, id),
+            Cli::Codex => {
+                let opening = codex_rpc(json!({
+                    "id": 1,
+                    "method": "thread/fork",
+                    "params": {"threadId": id, "excludeTurns": true},
+                }));
+                let (response, _) = self.run_rpc(&["app-server"], &opening, 1)?;
+                if let Some(error) = response.get("error") {
+                    let msg = text(error, "message");
+                    return Err(Error::ErrandFailed(if msg.is_empty() {
+                        error.to_string()
+                    } else {
+                        msg.to_owned()
+                    }));
+                }
+                let new_id = text(&response["result"]["thread"], "id");
+                if new_id.is_empty() {
+                    return Err(Error::ErrandFailed(
+                        "Codex thread/fork returned no id".into(),
+                    ));
+                }
+                Ok(new_id.to_owned())
+            }
+            Cli::Antigravity => {
+                let opening = acp_rpc("session/fork", json!({"sessionId": id, "mcpServers": []}));
+                let (response, _) = self.run_rpc(&["acp"], &opening, 1)?;
+                if let Some(error) = response.get("error") {
+                    let msg = text(error, "message");
+                    return Err(Error::ErrandFailed(if msg.is_empty() {
+                        error.to_string()
+                    } else {
+                        msg.to_owned()
+                    }));
+                }
+                let new_id = text(&response["result"], "sessionId");
+                if new_id.is_empty() {
+                    return Err(Error::ErrandFailed(
+                        "Antigravity session/fork returned no sessionId".into(),
+                    ));
+                }
+                Ok(new_id.to_owned())
+            }
+        }
+    }
+
+    /// Deletes saved session `id` cleanly and returns the on-disk files that
+    /// belonged to it.
+    pub fn session_delete(&self, id: &str) -> Result<SessionFiles, Error> {
+        validate_session_id(id)?;
+        match self.cli {
+            Cli::ClaudeCode => sessions::claude_delete(&self.require_home()?, id),
+            Cli::Codex => {
+                let files = self
+                    .effective_home()
+                    .and_then(|home| sessions::session_files(Cli::Codex, &home, id).ok())
+                    .unwrap_or_else(|| SessionFiles {
+                        id: id.to_owned(),
+                        paths: Vec::new(),
+                        size_bytes: 0,
+                    });
+                let mut output = Vec::new();
+                let succeeded = os::run_short(
+                    self.command(["delete", "--force", id]),
+                    Vec::new(),
+                    true,
+                    |bytes| {
+                        output.extend_from_slice(bytes);
+                        true
+                    },
+                )?;
+                if !succeeded {
+                    return Err(Error::ErrandFailed(last_line(&output)));
+                }
+                Ok(files)
+            }
+            Cli::Antigravity => {
+                let files = self
+                    .effective_home()
+                    .and_then(|home| sessions::session_files(Cli::Antigravity, &home, id).ok())
+                    .unwrap_or_else(|| SessionFiles {
+                        id: id.to_owned(),
+                        paths: Vec::new(),
+                        size_bytes: 0,
+                    });
+                let mut output = Vec::new();
+                let succeeded = os::run_short(
+                    self.command(["conversations", "clean", "--yes", id]),
+                    Vec::new(),
+                    true,
+                    |bytes| {
+                        output.extend_from_slice(bytes);
+                        true
+                    },
+                )?;
+                if !succeeded {
+                    return Err(Error::ErrandFailed(last_line(&output)));
+                }
+                Ok(files)
+            }
+        }
+    }
+
+    /// Inspects the exact on-disk files and directories owned by session `id`
+    /// inside this run's home folder.
+    pub fn session_files(&self, id: &str) -> Result<SessionFiles, Error> {
+        sessions::session_files(self.cli, &self.require_home()?, id)
+    }
+
+    fn require_home(&self) -> Result<PathBuf, Error> {
+        self.effective_home()
+            .ok_or(Error::MissingHome { cli: self.cli })
+    }
+
+    /// Runs a short-lived JSON-RPC exchange against the CLI, collecting
+    /// notifications until the response for `target_id` arrives.
+    fn run_rpc(
+        &self,
+        args: &[&str],
+        opening: &[Value],
+        target_id: u64,
+    ) -> Result<(Value, Vec<Value>), Error> {
+        let mut unread = Vec::new();
+        let mut notifications = Vec::new();
+        let mut answer: Option<Value> = None;
+        let mut plain_lines = Vec::new();
+        let bytes_in = crate::lines(opening);
+        let _ = os::run_short(self.command(args), bytes_in, false, |chunk| {
+            unread.extend_from_slice(chunk);
+            while let Some(end) = unread.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = unread.drain(..=end).collect();
+                let text = String::from_utf8_lossy(&line[..end]);
+                if let Ok(msg) = serde_json::from_str::<Value>(&text) {
+                    if msg["id"].as_u64() == Some(target_id) && msg.get("method").is_none() {
+                        answer = Some(msg);
+                    } else if msg.get("method").is_some() && msg.get("id").is_none() {
+                        notifications.push(msg);
+                    }
+                } else {
+                    plain_lines.push(plain(text.trim_end_matches('\r')));
+                }
+            }
+            answer.is_some()
+        })?;
+        if answer.is_none() && !unread.is_empty() {
+            let tail = String::from_utf8_lossy(&unread);
+            if let Ok(msg) = serde_json::from_str::<Value>(&tail) {
+                if msg["id"].as_u64() == Some(target_id) && msg.get("method").is_none() {
+                    answer = Some(msg);
+                }
+            } else {
+                plain_lines.push(plain(tail.trim_end_matches('\r')));
+            }
+        }
+        match answer {
+            Some(response) => Ok((response, notifications)),
+            None => {
+                let reason = plain_lines
+                    .iter()
+                    .rev()
+                    .map(|l| l.trim())
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("the program ended without answering")
+                    .to_owned();
+                Err(Error::ErrandFailed(reason))
+            }
+        }
+    }
+}
+
+fn codex_rpc(request: Value) -> Vec<Value> {
+    let client = json!({"name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION")});
+    vec![
+        json!({"id": 0, "method": "initialize", "params": {"clientInfo": client}}),
+        json!({"method": "initialized"}),
+        request,
+    ]
+}
+
+fn acp_rpc(method: &str, params: Value) -> Vec<Value> {
+    let client = json!({"name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION")});
+    vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": client},
+        }),
+        json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
+    ]
+}
+
+fn last_line(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    text.lines()
+        .rev()
+        .map(|l| plain(l.trim_end_matches('\r')))
+        .map(|l| l.trim().to_owned())
+        .find(|l| !l.is_empty())
+        .unwrap_or_else(|| "the command failed without saying why".to_owned())
 }
 
 /// An errand on the account of a home folder that has started.
