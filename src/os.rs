@@ -43,6 +43,7 @@ impl Bridge {
     fn handle_request(&mut self, request: Request) -> Vec<u8> {
         match request {
             Request::Message(text) => self.session.message(&text),
+            Request::Send(message) => self.session.send(&message),
             Request::Answer { request, decision } => {
                 self.asking.retain(|waiting| *waiting != request);
                 self.session.answer(&request, decision)

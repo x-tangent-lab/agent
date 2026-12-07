@@ -499,5 +499,15 @@ fn public_types_round_trip_through_pure_serde() {
                 answers: None,
             }
         );
+        let send = Request::Send(agent::Message {
+            content: vec![
+                agent::Content::Text("Look".into()),
+                agent::Content::image_bytes(b"abc", "image/png"),
+            ],
+        });
+        assert_eq!(
+            serde_json::from_str::<Request>(&serde_json::to_string(&send).unwrap()).unwrap(),
+            send
+        );
     }
 }

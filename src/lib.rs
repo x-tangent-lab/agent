@@ -241,6 +241,70 @@ pub struct Conversation {
     pub used: Usage,
 }
 
+/// A user message sent to the agent, made of one or more content blocks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Message {
+    pub content: Vec<Content>,
+}
+
+impl Message {
+    /// A message holding a single text block.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            content: vec![Content::Text(text.into())],
+        }
+    }
+}
+
+/// One content block in a user [`Message`].
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum Content {
+    /// Plain text.
+    Text(String),
+    /// An inline image as base64-encoded bytes and MIME media type (for
+    /// example `"image/png"`).
+    Image { data: String, media_type: String },
+}
+
+impl Content {
+    /// Encodes raw image bytes as base64 into a [`Content::Image`] block.
+    pub fn image_bytes(bytes: &[u8], media_type: impl Into<String>) -> Self {
+        Self::Image {
+            data: encode_base64(bytes),
+            media_type: media_type.into(),
+        }
+    }
+}
+
+/// Standard RFC 4648 base64 encoding with `=` padding.
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 /// The caller's answer to a request for a permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -557,8 +621,8 @@ pub(crate) struct Setup {
 pub(crate) trait Chat {
     /// The messages a program needs before the first message of the caller.
     fn opening(&mut self) -> Vec<Value>;
-    /// The messages that send a message of the caller.
-    fn message(&mut self, text: &str) -> Vec<Value>;
+    /// The messages that send a user message of the caller.
+    fn send(&mut self, message: &Message) -> Vec<Value>;
     /// The messages that answer a request for a permission: they allow it,
     /// or deny it.
     fn answer(&mut self, request: &str, allow: bool) -> Vec<Value>;
@@ -629,10 +693,16 @@ impl Session {
         lines(&self.chat.opening())
     }
 
-    /// What to write to send a message to the agent. A one-shot run takes
-    /// one message, its prompt.
+    /// What to write to send a plain-text message to the agent. A one-shot
+    /// run takes one message, its prompt.
     pub fn message(&mut self, text: &str) -> Vec<u8> {
-        lines(&self.chat.message(text))
+        self.send(&Message::text(text))
+    }
+
+    /// What to write to send a structured message (text and/or images) to the
+    /// agent.
+    pub fn send(&mut self, message: &Message) -> Vec<u8> {
+        lines(&self.chat.send(message))
     }
 
     /// Whether the caller of a one-shot run has nothing more to write, and
@@ -786,4 +856,25 @@ fn lines(messages: &[Value]) -> Vec<u8> {
         bytes.push(b'\n');
     }
     bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_base64;
+
+    #[test]
+    fn base64_matches_rfc_4648_vectors() {
+        let vectors = [
+            (b"".as_slice(), ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"fooba", "Zm9vYmE="),
+            (b"foobar", "Zm9vYmFy"),
+        ];
+        for (raw, expected) in vectors {
+            assert_eq!(encode_base64(raw), expected);
+        }
+    }
 }

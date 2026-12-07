@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
-    Action, Chat, Context, Conversation, Diff, End, Event, Limit, McpServer, Needs, Operation,
-    Outcome, Plan, Question, QuestionOption, Setup, Step, Usage, step_status,
+    Action, Chat, Content, Context, Conversation, Diff, End, Event, Limit, McpServer, Message,
+    Needs, Operation, Outcome, Plan, Question, QuestionOption, Setup, Step, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -284,7 +284,7 @@ struct Sessions {
     /// ever run.
     broken: bool,
     /// The messages that wait for the session to take them.
-    waiting: Vec<String>,
+    waiting: Vec<Message>,
     /// How many messages were sent whose turn has not ended.
     running: u32,
     /// Whether an interrupt waits for the messages that wait.
@@ -317,9 +317,18 @@ impl Sessions {
     }
 
     /// The request for a turn with this message.
-    fn prompt(&mut self, session: &str, text: &str) -> Value {
+    fn prompt(&mut self, session: &str, message: &Message) -> Value {
         self.running += 1;
-        let prompt = json!([{"type": "text", "text": text}]);
+        let prompt: Vec<Value> = message
+            .content
+            .iter()
+            .map(|block| match block {
+                Content::Text(text) => json!({"type": "text", "text": text}),
+                Content::Image { data, media_type } => {
+                    json!({"type": "image", "data": data, "mimeType": media_type})
+                }
+            })
+            .collect();
         let params = json!({"sessionId": session, "prompt": prompt});
         self.ask(Sent::Prompt, "session/prompt", params)
     }
@@ -329,8 +338,8 @@ impl Sessions {
         let Some(session) = self.session.clone().filter(|_| self.unsettled == 0) else {
             return;
         };
-        for text in take(&mut self.waiting) {
-            replies.push(self.prompt(&session, &text));
+        for message in take(&mut self.waiting) {
+            replies.push(self.prompt(&session, &message));
         }
         if take(&mut self.interrupt_waits) {
             replies.extend(self.interrupt());
@@ -543,11 +552,11 @@ impl Chat for Sessions {
         vec![initialize(), self.open.clone()]
     }
 
-    fn message(&mut self, text: &str) -> Vec<Value> {
+    fn send(&mut self, message: &Message) -> Vec<Value> {
         if self.broken {
             return Vec::new();
         }
-        self.waiting.push(text.to_owned());
+        self.waiting.push(message.clone());
         let mut messages = Vec::new();
         self.release(&mut messages);
         messages

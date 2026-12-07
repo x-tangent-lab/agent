@@ -17,7 +17,8 @@ use std::{env, fs, io};
 
 use crate::os;
 use crate::{
-    Cli, Conversation, Decision, Errand, Error, Event, Link, Mode, Operation, Outcome, Session,
+    Cli, Conversation, Decision, Errand, Error, Event, Link, Message, Mode, Operation, Outcome,
+    Session,
 };
 
 /// A run of the program of a CLI.
@@ -63,8 +64,11 @@ pub struct Run {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Request {
-    /// A message for the agent, which starts a turn.
+    /// A plain-text message for the agent, which starts a turn.
     Message(String),
+    /// A structured message (text and/or images) for the agent, which starts a
+    /// turn.
+    Send(Message),
     /// The answer to the request for a permission that an
     /// [`Event::Permission`] carried, with the id it had. It does nothing
     /// when no request with this id waits for an answer.

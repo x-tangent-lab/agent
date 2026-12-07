@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use agent::{
-    Action, Cli, Context, Conversation, Covers, Decision, Diff, End, Event, McpServer, Mode,
-    Permissions, Plan, Question, QuestionOption, Rule, Ruling, Session, Step, StepStatus, Stream,
-    Usage,
+    Action, Cli, Content, Context, Conversation, Covers, Decision, Diff, End, Event, McpServer,
+    Message, Mode, Permissions, Plan, Question, QuestionOption, Rule, Ruling, Session, Step,
+    StepStatus, Stream, Usage,
 };
 use serde_json::{Value, json};
 
@@ -1743,4 +1743,52 @@ fn mcp_servers_fork_output_schema_and_antigravity_screen_effort() {
         ]
     );
     assert!(Cli::Antigravity.screen(&conv).is_err());
+}
+
+/// Multimodal messages with text and inline images encode into each CLI's
+/// native content blocks.
+#[test]
+fn multimodal_messages_encode_text_and_images_across_clis() {
+    let msg = Message {
+        content: vec![
+            Content::Text("Describe this.".into()),
+            Content::image_bytes(b"PNG", "image/png"),
+        ],
+    };
+
+    let mut claude = chat(Cli::ClaudeCode);
+    let sent = messages(&claude.send(&msg));
+    assert_eq!(
+        sent[0]["message"]["content"],
+        json!([
+            {"type": "text", "text": "Describe this."},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "UE5H"}}
+        ])
+    );
+
+    let mut codex = chat(Cli::Codex);
+    codex.opening();
+    assert!(codex.send(&msg).is_empty());
+    let (_, replies) = read(
+        &mut codex,
+        json!({"id": 1, "result": {"thread": {"id": "t"}}}),
+    );
+    assert_eq!(
+        replies[0]["params"]["input"],
+        json!([
+            {"type": "text", "text": "Describe this.", "text_elements": []},
+            {"type": "image", "url": "data:image/png;base64,UE5H"}
+        ])
+    );
+
+    let mut agy = chat(Cli::Antigravity);
+    open_antigravity(&mut agy);
+    let sent = messages(&agy.send(&msg));
+    assert_eq!(
+        sent[0]["params"]["prompt"],
+        json!([
+            {"type": "text", "text": "Describe this."},
+            {"type": "image", "data": "UE5H", "mimeType": "image/png"}
+        ])
+    );
 }

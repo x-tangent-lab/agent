@@ -11,8 +11,8 @@ use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::rules::plain;
 use crate::{
-    Action, Chat, Context, Conversation, Diff, End, Event, Limit, McpServer, Needs, Operation,
-    Outcome, Plan, Question, QuestionOption, Setup, Step, Usage, step_status,
+    Action, Chat, Content, Context, Conversation, Diff, End, Event, Limit, McpServer, Message,
+    Needs, Operation, Outcome, Plan, Question, QuestionOption, Setup, Step, Usage, step_status,
 };
 
 /// What its program needs around it.
@@ -238,7 +238,7 @@ struct Threaded {
     /// Whether opening the thread failed: no message can ever run.
     broken: bool,
     /// The messages that wait for the thread to open.
-    waiting: Vec<String>,
+    waiting: Vec<Message>,
     /// How many messages were taken whose turn has not started.
     coming: u32,
     /// Whether an interrupt waits for a turn to start.
@@ -257,9 +257,18 @@ struct Threaded {
 
 impl Threaded {
     /// The request for a turn with this message.
-    fn turn_start(&mut self, thread: &str, text: &str) -> Value {
+    fn turn_start(&mut self, thread: &str, message: &Message) -> Value {
         let id = self.request(Some(Sent::Turn));
-        let input = json!([{"type": "text", "text": text, "text_elements": []}]);
+        let input: Vec<Value> = message
+            .content
+            .iter()
+            .map(|block| match block {
+                Content::Text(text) => json!({"type": "text", "text": text, "text_elements": []}),
+                Content::Image { data, media_type } => {
+                    json!({"type": "image", "url": format!("data:{media_type};base64,{data}")})
+                }
+            })
+            .collect();
         let mut params = json!({"threadId": thread, "input": input});
         if let Some(schema) = &self.output_schema {
             params["outputSchema"] = schema.clone();
@@ -286,8 +295,8 @@ impl Threaded {
             (Some(Sent::Open), Some(thread)) if !failed => {
                 self.thread = Some(thread.to_owned());
                 events.push(Event::Conversation(thread.to_owned()));
-                for text in take(&mut self.waiting) {
-                    replies.push(self.turn_start(thread, &text));
+                for message in take(&mut self.waiting) {
+                    replies.push(self.turn_start(thread, &message));
                 }
             }
             // The request was taken, and there is nothing more to it.
@@ -482,15 +491,15 @@ impl Chat for Threaded {
         opening
     }
 
-    fn message(&mut self, text: &str) -> Vec<Value> {
+    fn send(&mut self, message: &Message) -> Vec<Value> {
         if self.broken {
             return Vec::new();
         }
         self.coming += 1;
         match self.thread.clone() {
-            Some(thread) => vec![self.turn_start(&thread, text)],
+            Some(thread) => vec![self.turn_start(&thread, message)],
             None => {
-                self.waiting.push(text.to_owned());
+                self.waiting.push(message.clone());
                 Vec::new()
             }
         }

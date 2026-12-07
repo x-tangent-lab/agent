@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
-    Action, Chat, Context, Conversation, Diff, End, Event, Limit, McpServer, Needs, Operation,
-    Outcome, Plan, Question, QuestionOption, Setup, Step, Stream, Usage, step_status,
+    Action, Chat, Content, Context, Conversation, Diff, End, Event, Limit, McpServer, Message,
+    Needs, Operation, Outcome, Plan, Question, QuestionOption, Setup, Step, Stream, Usage,
+    step_status,
 };
 
 /// What its program needs around it.
@@ -167,9 +168,19 @@ impl Chat for Streaming {
         Vec::new()
     }
 
-    fn message(&mut self, text: &str) -> Vec<Value> {
+    fn send(&mut self, message: &Message) -> Vec<Value> {
         self.working += 1;
-        let content = json!([{"type": "text", "text": text}]);
+        let content: Vec<Value> = message
+            .content
+            .iter()
+            .map(|block| match block {
+                Content::Text(text) => json!({"type": "text", "text": text}),
+                Content::Image { data, media_type } => json!({
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": media_type, "data": data},
+                }),
+            })
+            .collect();
         vec![json!({"type": "user", "message": {"role": "user", "content": content}})]
     }
 
