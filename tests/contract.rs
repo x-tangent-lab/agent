@@ -79,7 +79,7 @@ fn account(cli: Cli) {
             program: Some(binary(cli).into()),
             ..Run::new(cli)
         };
-        run.errand(Operation::Read).unwrap().ended().unwrap()
+        run.errand(Operation::Read).unwrap().ended()
     };
     let Ok(Outcome::Limits(limits)) = read(home(cli)) else {
         panic!("{name} reads the limits of its plan");
@@ -94,7 +94,7 @@ fn account(cli: Cli) {
         process::id()
     ));
     fs::create_dir_all(&empty).unwrap();
-    assert_eq!(read(Some(empty.clone())), Ok(Outcome::SignedOut));
+    assert_eq!(read(Some(empty.clone())).unwrap(), Outcome::SignedOut);
     fs::remove_dir_all(empty).unwrap();
 }
 
@@ -104,6 +104,7 @@ fn binary(cli: Cli) -> String {
         Cli::ClaudeCode => ("AGENT_CLAUDE", "claude"),
         Cli::Codex => ("AGENT_CODEX", "codex"),
         Cli::Antigravity => ("AGENT_ANTIGRAVITY", "agy"),
+        _ => unreachable!(),
     };
     env::var(variable).unwrap_or_else(|_| usual.to_owned())
 }

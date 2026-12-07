@@ -244,11 +244,11 @@ $ agent account agent.toml
 
 ```rust,no_run
 use agent::{
-    Cli, Conversation, Covers, Decision, Event, Operation, Outcome, Permissions, Request, Rule,
-    Ruling, Run,
+    Cli, Conversation, Covers, Decision, Error, Event, Operation, Outcome, Permissions, Request,
+    Rule, Ruling, Run,
 };
 
-fn main() -> std::io::Result<()> {
+fn main() -> Result<(), Error> {
     let rule = |covers, decision| Rule { covers, decision };
     let rules = vec![
         rule(Covers::Read(Some(".".into())), Ruling::Allow),
@@ -313,8 +313,8 @@ fn main() -> std::io::Result<()> {
         println!("Open {}", link.url);
         signing_in.code("a1b2#c3d4");
     }
-    assert_eq!(signing_in.ended()?, Ok(Outcome::SignedIn));
-    if let Ok(Outcome::Limits(limits)) = chat.errand(Operation::Read)?.ended()? {
+    assert_eq!(signing_in.ended()?, Outcome::SignedIn);
+    if let Outcome::Limits(limits) = chat.errand(Operation::Read)?.ended()? {
         for limit in limits {
             println!("{:.0}% used of a window of {:?} minutes", limit.used * 100.0, limit.window_minutes);
         }

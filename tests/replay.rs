@@ -140,7 +140,7 @@ fn kinds(events: &[Event]) -> String {
         Event::Ended(End::Done) => Some("Done"),
         Event::Ended(End::Interrupted) => Some("Interrupted"),
         Event::Ended(End::Failed(_)) => Some("Failed"),
-        Event::Other(_) => None,
+        Event::Other(_) | _ => None,
     });
     kinds.collect::<Vec<&str>>().join(" ")
 }

@@ -11,7 +11,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::{ExitCode, ExitStatus};
 use std::thread;
 
-use agent::{Link, Operation, Request, Run, Speaker};
+use agent::{Error as AgentError, Link, Operation, Request, Run, Speaker};
 
 fn main() -> ExitCode {
     let verbs = ["run", "terminal", "sign-in", "account", "sign-out"];
@@ -58,15 +58,16 @@ fn errand(run: &Run, operation: Operation) -> Result<u8, Box<dyn Error>> {
             doing.code(&code);
         }
     }
-    match doing.ended()? {
+    match doing.ended() {
         Ok(outcome) => {
             writeln!(printed, "{}", serde_json::to_string(&outcome)?)?;
             Ok(0)
         }
-        Err(reason) => {
+        Err(AgentError::ErrandFailed(reason)) => {
             eprintln!("agent: {reason}");
             Ok(1)
         }
+        Err(error) => Err(failed(run, error).into()),
     }
 }
 
@@ -94,7 +95,7 @@ fn converse(run: &Run) -> Result<u8, Box<dyn Error>> {
 }
 
 /// What could not be done with the program of a run.
-fn failed(run: &Run, error: io::Error) -> String {
+fn failed(run: &Run, error: AgentError) -> String {
     format!("{}: {error}", run.binary().display())
 }
 

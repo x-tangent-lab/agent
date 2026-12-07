@@ -38,6 +38,7 @@ pub struct Rule {
 
 /// The actions that a rule covers. One that has no target covers every
 /// action of its kind.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Covers {
     /// Reading the file at this path, or anything in the folder at this
@@ -76,6 +77,7 @@ pub enum Ruling {
 }
 
 /// What the agent asks to do, in the terms that all CLIs share.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]

@@ -208,7 +208,7 @@ fn an_errand_ends_with_its_program_and_leaves_nothing_behind() {
     let read = account.errand(Operation::Read).unwrap();
     assert_eq!(read.link(), None);
     let outcome = read.ended().unwrap();
-    assert!(matches!(outcome, Ok(Outcome::Limits(limits)) if limits.len() == 2));
+    assert!(matches!(outcome, Outcome::Limits(limits) if limits.len() == 2));
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(!ticks::go_on(&ticks));
 }

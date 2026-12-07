@@ -11,6 +11,8 @@ mod rules;
 mod run;
 
 use std::collections::HashMap;
+use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -19,7 +21,53 @@ pub use crate::account::{Errand, Link, Operation, Outcome};
 pub use crate::rules::{Action, Covers, Permissions, Rule, Ruling};
 pub use crate::run::{Doing, Request, Run, Running, Speaker};
 
+/// Errors returned by the library.
+#[non_exhaustive]
+#[derive(Debug)]
+pub enum Error {
+    /// This CLI needs a home folder of its own before its program starts.
+    MissingHome { cli: Cli },
+    /// This CLI's own screen does not support an option of the conversation.
+    UnsupportedScreen { cli: Cli, reason: String },
+    /// An account errand failed for this reason.
+    ErrandFailed(String),
+    /// An operating-system or I/O operation failed.
+    Io(io::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::MissingHome { cli } => write!(
+                f,
+                "{cli:?} needs a home folder of its own, where its settings take the place of the \
+                 ones there"
+            ),
+            Error::UnsupportedScreen { reason, .. } | Error::ErrandFailed(reason) => {
+                f.write_str(reason)
+            }
+            Error::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Error {
+        Error::Io(error)
+    }
+}
+
 /// The CLI of a coding agent.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
@@ -48,11 +96,12 @@ impl Cli {
     /// answers there. The rules of the conversation do not apply: the CLI
     /// asks the person, as it is set to. The error names what this screen
     /// has no place for.
-    pub fn screen(self, conversation: &Conversation) -> Result<Vec<String>, String> {
+    pub fn screen(self, conversation: &Conversation) -> Result<Vec<String>, Error> {
         match self {
             Cli::ClaudeCode => Ok(claude::options(conversation)),
             Cli::Codex => Ok(codex::screen(conversation)),
-            Cli::Antigravity => antigravity::screen(conversation),
+            Cli::Antigravity => antigravity::screen(conversation)
+                .map_err(|reason| Error::UnsupportedScreen { cli: self, reason }),
         }
     }
 
@@ -141,6 +190,7 @@ pub enum Decision {
 }
 
 /// What a program says, in the terms that all CLIs share.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
@@ -186,6 +236,7 @@ pub enum Event {
 }
 
 /// How a turn ended.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]

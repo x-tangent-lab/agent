@@ -23,7 +23,9 @@ use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open};
 
-use crate::{Cli, Conversation, Decision, Errand, Event, Link, Mode, Operation, Outcome, Session};
+use crate::{
+    Cli, Conversation, Decision, Errand, Error, Event, Link, Mode, Operation, Outcome, Session,
+};
 
 /// A run of the program of a CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +68,7 @@ pub struct Run {
 }
 
 /// What the caller of a chat asks for.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
@@ -147,7 +150,7 @@ impl Run {
     /// Starts the program, with the arguments of its conversation, the
     /// files of its home folder, and the environment that keeps it from
     /// updating itself. Its standard error is the caller's own.
-    pub fn start(&self) -> io::Result<(Speaker, Running)> {
+    pub fn start(&self) -> Result<(Speaker, Running), Error> {
         let mode = match self.prompt {
             Some(_) => Mode::OneShot,
             None => Mode::Chat,
@@ -160,9 +163,7 @@ impl Run {
         let mut session = Session::new(self.cli, mode, &self.conversation, &folder);
         if !session.files().is_empty() {
             let Some(home) = &self.home else {
-                let needs = "needs a home folder of its own, where its settings take the place of \
-                    the ones there";
-                return Err(io::Error::other(format!("{:?} {needs}", self.cli)));
+                return Err(Error::MissingHome { cli: self.cli });
             };
             for (path, content) in session.files() {
                 let path = home.join(path);
@@ -203,7 +204,7 @@ impl Run {
             Ok(watched) => watched,
             Err(error) => {
                 let _ = group.end();
-                return Err(error);
+                return Err(error.into());
             }
         };
         let carried = Carrier {
@@ -269,13 +270,10 @@ impl Run {
     /// program has the terminal, and stays in the group of the caller that
     /// the terminal serves: what it starts there is the person's. Its
     /// prompt does not count.
-    pub fn terminal(&self) -> io::Result<ExitStatus> {
-        let arguments = self
-            .cli
-            .screen(&self.conversation)
-            .map_err(io::Error::other)?;
+    pub fn terminal(&self) -> Result<ExitStatus, Error> {
+        let arguments = self.cli.screen(&self.conversation)?;
         let mut program = self.command(arguments);
-        program.args(&self.arguments).status()
+        Ok(program.args(&self.arguments).status()?)
     }
 
     /// Starts an errand on the account of the home folder of the run, with
@@ -283,7 +281,7 @@ impl Run {
     /// prompt and the arguments of the CLI's own do not count. What the
     /// program writes on its standard error is read with what it writes on
     /// its standard output.
-    pub fn errand(&self, operation: Operation) -> io::Result<Doing> {
+    pub fn errand(&self, operation: Operation) -> Result<Doing, Error> {
         let errand = Errand::new(self.cli, operation);
         let (mut output, written) = pipe()?;
         let mut program = self.command(errand.arguments());
@@ -302,7 +300,7 @@ impl Run {
             Ok(ended) => ended,
             Err(error) => {
                 let _ = group.end();
-                return Err(error);
+                return Err(error.into());
             }
         };
         let input = group.program.stdin.take();
@@ -354,7 +352,7 @@ impl Run {
             Ok(reader) => reader,
             Err(error) => {
                 let _ = group.end();
-                return Err(error);
+                return Err(error.into());
             }
         };
         Ok(Doing {
@@ -426,7 +424,7 @@ impl Doing {
 
     /// Waits for the program to end by itself, and says what came of the
     /// errand, or why it failed. Nothing of it is left then.
-    pub fn ended(mut self) -> io::Result<Result<Outcome, String>> {
+    pub fn ended(mut self) -> Result<Outcome, Error> {
         let group = self
             .group
             .take()
@@ -435,7 +433,7 @@ impl Doing {
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
-        Ok(lock(&self.shared).errand.outcome(ended.success()))
+        lock(&self.shared).errand.outcome(ended.success())
     }
 }
 
@@ -467,11 +465,11 @@ impl Running {
     ///
     /// The program of a chat ends once the caller has let go of the
     /// [`Speaker`].
-    pub fn ended(mut self) -> io::Result<ExitStatus> {
+    pub fn ended(mut self) -> Result<ExitStatus, Error> {
         let carried = self.carrier.take().map(JoinHandle::join);
         match carried {
-            Some(Ok(ended)) => ended,
-            _ => Err(io::Error::other("the thread that carried the run is gone")),
+            Some(Ok(ended)) => Ok(ended?),
+            _ => Err(io::Error::other("the thread that carried the run is gone").into()),
         }
     }
 }
