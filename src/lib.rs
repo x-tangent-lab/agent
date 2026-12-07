@@ -158,6 +158,20 @@ pub enum Mode {
     Chat,
 }
 
+/// How the agent's text and reasoning are delivered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum Stream {
+    /// Only complete [`Event::Text`] and [`Event::Thinking`] blocks.
+    #[default]
+    Blocks,
+    /// Only incremental [`Event::TextDelta`] and [`Event::ThinkingDelta`] chunks.
+    Deltas,
+    /// Both incremental deltas as they arrive and complete blocks once finished.
+    Both,
+}
+
 /// What a conversation is opened with. It takes place in the folder where
 /// the caller starts the program.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -175,6 +189,9 @@ pub struct Conversation {
     /// How hard the model thinks, under the name the CLI knows the level
     /// by. `None` leaves the choice to the CLI.
     pub effort: Option<String>,
+    /// How text and reasoning are delivered: complete blocks, incremental
+    /// deltas, or both.
+    pub stream: Stream,
     pub permissions: Permissions,
     /// The tokens that the conversation used before, for one that is
     /// resumed: what the last [`Event::Usage`] of its earlier runs said.
@@ -208,8 +225,12 @@ pub enum Event {
     Conversation(String),
     /// Text the agent wrote.
     Text(String),
+    /// An incremental chunk of text the agent is writing.
+    TextDelta(String),
     /// Reasoning the agent shows.
     Thinking(String),
+    /// An incremental chunk of reasoning the agent is showing.
+    ThinkingDelta(String),
     /// The agent starts to use a tool. `action` classifies the call in shared
     /// terms across all CLIs; `name` and `input` keep the CLI's own tool call.
     ToolCall {
@@ -350,6 +371,7 @@ pub struct Session {
     /// The files to write in the home folder of the program.
     files: Vec<(PathBuf, Vec<u8>)>,
     mode: Mode,
+    stream: Stream,
     chat: Box<dyn Chat + Send>,
     permissions: Permissions,
     /// The folder of the conversation, where the paths of the rules start.
@@ -419,6 +441,7 @@ impl Session {
             arguments: setup.arguments,
             files: setup.files,
             mode,
+            stream: conversation.stream,
             chat: setup.chat,
             permissions: conversation.permissions.clone(),
             folder: folder.to_owned(),
@@ -528,6 +551,8 @@ impl Session {
         }
         self.unread.drain(..start);
         events.retain_mut(|event| match event {
+            Event::TextDelta(_) | Event::ThinkingDelta(_) => self.stream != Stream::Blocks,
+            Event::Text(_) | Event::Thinking(_) => self.stream != Stream::Deltas,
             Event::Usage(usage) => {
                 self.used = match self.chat.counts_turns() {
                     true => self.used.added(*usage),

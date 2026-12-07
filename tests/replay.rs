@@ -10,7 +10,7 @@ use std::path::Path;
 
 use agent::{
     Cli, Conversation, Covers, Decision, End, Event, Mode, Permissions, Rule, Ruling, Session,
-    Usage,
+    Stream,
 };
 
 /// The folder that the recordings name, in place of the one of each check.
@@ -42,7 +42,7 @@ fn conversation(resume: Option<&str>, model: &str, mode: Mode) -> Conversation {
             rules,
             search: false,
         },
-        used: Usage::default(),
+        ..Conversation::default()
     }
 }
 
@@ -258,6 +258,54 @@ fn a_recorded_exchange_replays_as_it_went() {
                 let cut = replay(&lines, cli, mode, &conversation, piece, None);
                 assert_eq!(cut.events, whole.events, "{name}, pieces of {piece}");
                 assert_eq!(cut.written, whole.written, "{name}, pieces of {piece}");
+            }
+            // Recordings from streaming CLIs yield the exact same text when
+            // streamed as deltas vs complete blocks.
+            if matches!(cli, Cli::Codex | Cli::Antigravity) {
+                let both_conv = Conversation {
+                    stream: Stream::Both,
+                    ..conversation.clone()
+                };
+                let deltas_conv = Conversation {
+                    stream: Stream::Deltas,
+                    ..conversation.clone()
+                };
+                let both = replay(&lines, cli, mode, &both_conv, usize::MAX, None);
+                let deltas = replay(&lines, cli, mode, &deltas_conv, usize::MAX, None);
+                let joined_deltas: String = both
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        Event::TextDelta(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                let joined_blocks: String = both
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        Event::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(!joined_deltas.is_empty(), "{name}: expected text deltas");
+                assert_eq!(joined_deltas, joined_blocks, "{name}: deltas match blocks");
+                assert!(
+                    deltas
+                        .events
+                        .iter()
+                        .all(|e| !matches!(e, Event::Text(_) | Event::Thinking(_))),
+                    "{name}: deltas-only mode emits no complete text/thinking blocks"
+                );
+                let only_deltas: String = deltas
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        Event::TextDelta(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(only_deltas, joined_deltas, "{name}");
             }
 
             // The resumption goes on with the conversation of this one.

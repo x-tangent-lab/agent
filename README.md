@@ -352,8 +352,7 @@ fn main() {
             rules: vec![tests],
             search: false,
         },
-        // A new conversation, which has used no token yet.
-        used: Default::default(),
+        ..Conversation::default()
     };
     let folder = Path::new("/work");
 

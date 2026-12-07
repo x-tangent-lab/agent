@@ -299,6 +299,21 @@ impl Threaded {
                 let complete = method == "item/completed";
                 self.items.hear(&params["item"], complete, events)
             }
+            "item/agentMessage/delta" => {
+                let delta = text(params, "delta");
+                if !delta.is_empty() {
+                    events.push(Event::TextDelta(delta.to_owned()));
+                }
+                true
+            }
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                let delta = text(params, "delta");
+                if !delta.is_empty() {
+                    events.push(Event::ThinkingDelta(delta.to_owned()));
+                }
+                true
+            }
+            "item/reasoning/summaryPartAdded" => true,
             "thread/tokenUsage/updated" => {
                 events.push(usage(&params["tokenUsage"]["total"]));
                 true

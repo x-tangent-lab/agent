@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
-    Action, Chat, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Setup, Usage,
+    Action, Chat, Conversation, Diff, End, Event, Limit, Needs, Operation, Outcome, Setup, Stream,
+    Usage,
 };
 
 /// What its program needs around it.
@@ -48,6 +49,9 @@ fn arguments(conversation: &Conversation) -> Vec<String> {
         "--permission-prompt-tool=stdio",
     ];
     let mut arguments: Vec<String> = arguments.into_iter().map(String::from).collect();
+    if conversation.stream != Stream::Blocks {
+        arguments.push("--include-partial-messages".to_owned());
+    }
     arguments.extend(options(conversation));
     arguments
 }
@@ -213,6 +217,27 @@ fn hear(message: &Value, interrupted: bool, events: &mut Vec<Event>) {
     match text(message, "type") {
         "system" if text(message, "subtype") == "init" => {
             events.push(Event::Conversation(text(message, "session_id").to_owned()));
+        }
+        "stream_event" => {
+            let event = &message["event"];
+            if text(event, "type") == "content_block_delta" {
+                let delta = &event["delta"];
+                match text(delta, "type") {
+                    "text_delta" => {
+                        let piece = text(delta, "text");
+                        if !piece.is_empty() {
+                            events.push(Event::TextDelta(piece.to_owned()));
+                        }
+                    }
+                    "thinking_delta" => {
+                        let piece = text(delta, "thinking");
+                        if !piece.is_empty() {
+                            events.push(Event::ThinkingDelta(piece.to_owned()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
         "assistant" => {
             for block in blocks() {

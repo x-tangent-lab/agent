@@ -7,7 +7,7 @@ use std::path::Path;
 
 use agent::{
     Action, Cli, Conversation, Covers, Decision, Diff, End, Event, Mode, Permissions, Rule, Ruling,
-    Session, Usage,
+    Session, Stream, Usage,
 };
 use serde_json::{Value, json};
 
@@ -1060,6 +1060,166 @@ fn tool_calls_report_unified_actions_and_diffs_across_clis() {
                     patch: None,
                 }],
             },
+        ]
+    );
+}
+
+/// `Conversation::stream` selects complete blocks, incremental deltas, or both
+/// uniformly across all CLIs, and asks Claude Code for partial messages only
+/// when deltas are requested.
+#[test]
+fn streaming_modes_deliver_blocks_deltas_or_both_across_clis() {
+    let make = |cli, stream| {
+        let conv = Conversation {
+            stream,
+            ..Conversation::default()
+        };
+        Session::new(cli, Mode::Chat, &conv, Path::new(FOLDER))
+    };
+
+    // Claude Code flag and stream_event handling.
+    let claude_blocks = make(Cli::ClaudeCode, Stream::Blocks);
+    assert!(
+        !claude_blocks
+            .arguments()
+            .iter()
+            .any(|a| a == "--include-partial-messages")
+    );
+    let claude_deltas = make(Cli::ClaudeCode, Stream::Deltas);
+    assert!(
+        claude_deltas
+            .arguments()
+            .iter()
+            .any(|a| a == "--include-partial-messages")
+    );
+    let claude_both = make(Cli::ClaudeCode, Stream::Both);
+    assert!(
+        claude_both
+            .arguments()
+            .iter()
+            .any(|a| a == "--include-partial-messages")
+    );
+
+    let claude_wire = [
+        json!({"type": "stream_event", "event": {"type": "message_start"}}),
+        json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "hm"}}}),
+        json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": ""}}}),
+        json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "hi"}}}),
+        json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "!"}}}),
+        json!({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "hi!"}]}}),
+    ];
+    let run_seq = |mut s: Session, msgs: &[Value]| -> Vec<Event> {
+        let mut out = Vec::new();
+        for m in msgs {
+            out.extend(read(&mut s, m.clone()).0);
+        }
+        out
+    };
+    assert_eq!(
+        run_seq(claude_blocks, &claude_wire),
+        [Event::Thinking("hm".into()), Event::Text("hi!".into())]
+    );
+    assert_eq!(
+        run_seq(claude_deltas, &claude_wire),
+        [
+            Event::ThinkingDelta("hm".into()),
+            Event::TextDelta("hi".into()),
+            Event::TextDelta("!".into()),
+        ]
+    );
+    assert_eq!(
+        run_seq(claude_both, &claude_wire),
+        [
+            Event::ThinkingDelta("hm".into()),
+            Event::TextDelta("hi".into()),
+            Event::TextDelta("!".into()),
+            Event::Thinking("hm".into()),
+            Event::Text("hi!".into()),
+        ]
+    );
+
+    // Codex delta notifications and completed items.
+    let codex_wire = [
+        json!({"method": "item/reasoning/summaryPartAdded", "params": {}}),
+        json!({"method": "item/reasoning/summaryTextDelta", "params": {"delta": "plan"}}),
+        json!({"method": "item/reasoning/textDelta", "params": {"delta": "!"}}),
+        json!({"method": "item/completed", "params": {"item": {"id": "r1", "type": "reasoning", "summary": ["plan!"]}}}),
+        json!({"method": "item/agentMessage/delta", "params": {"delta": "ok"}}),
+        json!({"method": "item/agentMessage/delta", "params": {"delta": ""}}),
+        json!({"method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "ok"}}}),
+    ];
+    assert_eq!(
+        run_seq(make(Cli::Codex, Stream::Blocks), &codex_wire),
+        [Event::Thinking("plan!".into()), Event::Text("ok".into())]
+    );
+    assert_eq!(
+        run_seq(make(Cli::Codex, Stream::Deltas), &codex_wire),
+        [
+            Event::ThinkingDelta("plan".into()),
+            Event::ThinkingDelta("!".into()),
+            Event::TextDelta("ok".into()),
+        ]
+    );
+    assert_eq!(
+        run_seq(make(Cli::Codex, Stream::Both), &codex_wire),
+        [
+            Event::ThinkingDelta("plan".into()),
+            Event::ThinkingDelta("!".into()),
+            Event::Thinking("plan!".into()),
+            Event::TextDelta("ok".into()),
+            Event::Text("ok".into()),
+        ]
+    );
+
+    // Antigravity chunks emit deltas immediately and flush complete blocks on boundaries.
+    let run_agy = |stream| {
+        let mut s = make(Cli::Antigravity, stream);
+        open_antigravity(&mut s);
+        let turn = &messages(&s.message("go"))[0];
+        let chunk = |kind: &str, text: &str| {
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": "s", "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}}
+            })
+        };
+        let msgs = [
+            chunk("agent_thought_chunk", "a"),
+            chunk("agent_thought_chunk", "b"),
+            chunk("agent_message_chunk", "x"),
+            chunk("agent_message_chunk", "y"),
+            json!({"jsonrpc": "2.0", "id": turn["id"], "result": {"stopReason": "end_turn"}}),
+        ];
+        run_seq(s, &msgs)
+    };
+    assert_eq!(
+        run_agy(Stream::Blocks),
+        [
+            Event::Thinking("ab".into()),
+            Event::Text("xy".into()),
+            Event::Ended(End::Done),
+        ]
+    );
+    assert_eq!(
+        run_agy(Stream::Deltas),
+        [
+            Event::ThinkingDelta("a".into()),
+            Event::ThinkingDelta("b".into()),
+            Event::TextDelta("x".into()),
+            Event::TextDelta("y".into()),
+            Event::Ended(End::Done),
+        ]
+    );
+    assert_eq!(
+        run_agy(Stream::Both),
+        [
+            Event::ThinkingDelta("a".into()),
+            Event::ThinkingDelta("b".into()),
+            Event::Thinking("ab".into()),
+            Event::TextDelta("x".into()),
+            Event::TextDelta("y".into()),
+            Event::Text("xy".into()),
+            Event::Ended(End::Done),
         ]
     );
 }

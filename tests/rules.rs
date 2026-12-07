@@ -358,6 +358,7 @@ fn public_types_round_trip_through_pure_serde() {
         instructions: Some("Brief.".into()),
         model: Some("haiku".into()),
         effort: Some("low".into()),
+        stream: agent::Stream::Both,
         permissions: perms,
         used: Usage {
             input: 10,
@@ -402,20 +403,33 @@ fn public_types_round_trip_through_pure_serde() {
         serde_json::from_str::<Outcome>(&serde_json::to_string(&outcome).unwrap()).unwrap(),
         outcome
     );
-    let event = Event::ToolCall {
-        id: "t1".into(),
-        action: Action::Write(vec!["a.rs".into()]),
-        name: "Edit".into(),
-        input: serde_json::json!({"file_path": "a.rs"}),
-        diffs: vec![agent::Diff {
-            path: "a.rs".into(),
-            old: Some("a".into()),
-            new: Some("b".into()),
-            patch: None,
-        }],
-    };
-    assert_eq!(
-        serde_json::from_str::<Event>(&serde_json::to_string(&event).unwrap()).unwrap(),
-        event
-    );
+    for stream in [
+        agent::Stream::Blocks,
+        agent::Stream::Deltas,
+        agent::Stream::Both,
+    ] {
+        let s = serde_json::to_string(&stream).unwrap();
+        assert_eq!(serde_json::from_str::<agent::Stream>(&s).unwrap(), stream);
+    }
+    for event in [
+        Event::TextDelta("he".into()),
+        Event::ThinkingDelta("hm".into()),
+        Event::ToolCall {
+            id: "t1".into(),
+            action: Action::Write(vec!["a.rs".into()]),
+            name: "Edit".into(),
+            input: serde_json::json!({"file_path": "a.rs"}),
+            diffs: vec![agent::Diff {
+                path: "a.rs".into(),
+                old: Some("a".into()),
+                new: Some("b".into()),
+                patch: None,
+            }],
+        },
+    ] {
+        assert_eq!(
+            serde_json::from_str::<Event>(&serde_json::to_string(&event).unwrap()).unwrap(),
+            event
+        );
+    }
 }

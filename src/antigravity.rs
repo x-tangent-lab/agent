@@ -373,13 +373,19 @@ impl Sessions {
                 if !self.thought.is_empty() {
                     self.flush(events);
                 }
-                self.said.push_str(piece);
+                if !piece.is_empty() {
+                    events.push(Event::TextDelta(piece.to_owned()));
+                    self.said.push_str(piece);
+                }
             }
             "agent_thought_chunk" => {
                 if !self.said.is_empty() {
                     self.flush(events);
                 }
-                self.thought.push_str(piece);
+                if !piece.is_empty() {
+                    events.push(Event::ThinkingDelta(piece.to_owned()));
+                    self.thought.push_str(piece);
+                }
             }
             "tool_call" | "tool_call_update" => {
                 self.flush(events);
