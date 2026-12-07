@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use test_support::ticks;
+mod ticks;
 
 /// The file of a run of the stand-in, which does what these instructions
 /// name: a chat when it has no prompt.

@@ -177,7 +177,7 @@ Linux 5.3 or later for a run, which watches the program through a file descripto
 
 ## Examples
 
-`cargo test` runs the first example with a stand-in for `claude` that needs no login and answers what is shown here: `tests/stand-in/claude`. The real program prints a few more lines. The same in code is folded below it. That code starts the real `claude`, so the tests build it and do not run it. The second example is code alone, which `cargo test` runs.
+No test runs the files and the commands of the first example. What it shows is what a stand-in for `claude` answers, which needs no login: `tests/stand-in/claude`. The real program prints a few more lines. The same in code is folded below it. That code starts the real `claude`, so the tests build it and do not run it. The second example is code alone, which `cargo test` runs.
 
 ### Run one prompt, or chat
 

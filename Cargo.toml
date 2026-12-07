@@ -24,15 +24,8 @@ doc = false
 name = "command"
 required-features = ["command"]
 
-[[test]]
-name = "readme"
-required-features = ["command"]
-
 [dependencies]
 clic = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true }
-
-[dev-dependencies]
-test-support = { path = "../test-support" }

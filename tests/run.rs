@@ -8,7 +8,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use agent::{Action, Cli, Conversation, Decision, End, Event, Operation, Outcome, Request, Run};
-use test_support::ticks;
+
+mod ticks;
 
 /// A run of the stand-in, which does what these instructions name: a chat
 /// when it has no prompt.
