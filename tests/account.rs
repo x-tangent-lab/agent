@@ -240,6 +240,11 @@ fn antigravity_reads_an_account_from_its_lines() {
         )])
     );
 
+    // Antigravity reads account usage through `agy usage --json`.
+    let errand = Errand::new(Cli::Antigravity, Operation::Read);
+    assert_eq!(errand.arguments(), ["usage", "--json"]);
+    assert!(errand.done_writing());
+
     let asked = concat!(
         "Authentication required. Please visit the URL to log in:\n",
         "  https://accounts.google.com/o/oauth2/auth?access_type=offline\n",
@@ -254,6 +259,14 @@ fn antigravity_reads_an_account_from_its_lines() {
     );
     let errand = read(Cli::Antigravity, Operation::Read, closed);
     assert_eq!(errand.outcome(false).unwrap(), Outcome::SignedOut);
+    let please = "\r⠋ Fetching usage...\rError: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n";
+    let errand = read(Cli::Antigravity, Operation::Read, please);
+    assert_eq!(errand.outcome(false).unwrap(), Outcome::SignedOut);
+
+    // A signed-in account with no published quota summary returns empty limits.
+    let no_quota = "Error: no quota summary is available for this account\n";
+    let errand = read(Cli::Antigravity, Operation::Read, no_quota);
+    assert_eq!(errand.outcome(false).unwrap(), Outcome::Limits(Vec::new()));
 
     // It signs out with the request of `agy acp`.
     let errand = Errand::new(Cli::Antigravity, Operation::SignOut);

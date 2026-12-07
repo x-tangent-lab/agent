@@ -298,6 +298,33 @@ fn status_reports_installation_version_and_auth_modes() {
         assert!(st.installed);
         assert!(st.version.as_deref().is_some_and(|v| !v.is_empty()));
         assert_eq!(st.auth, agent::AuthMode::SignedOut);
+
+        // `Operation::Read` reports `Outcome::ApiKey` when a CLI reports no
+        // subscription login while an API-key env var is active.
+        let mut api_read = Run::new(Cli::Antigravity);
+        api_read.program = Some(PathBuf::from("/bin/sh"));
+        api_read.home = Some(dir.clone());
+        api_read
+            .env
+            .insert("GEMINI_API_KEY".into(), "test-key".into());
+        // `sh` receives `usage --json` which fails unless we pass a small script;
+        // write a 2-line stand-in that prints `agy usage --json`'s signed-out error.
+        let script = dir.join("fake-agy");
+        fs::write(
+            &script,
+            "#!/bin/sh\necho 'Error: Please sign in to view account usage.'\nexit 1\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        api_read.program = Some(script);
+        assert_eq!(
+            api_read.errand(Operation::Read).unwrap().ended().unwrap(),
+            Outcome::ApiKey {
+                source: Some("GEMINI_API_KEY".into()),
+                warning: agent::API_KEY_WARNING.into(),
+            }
+        );
     }
 
     let _ = fs::remove_dir_all(&dir);

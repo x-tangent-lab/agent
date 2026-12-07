@@ -84,7 +84,9 @@ fn account(cli: Cli) {
     let Ok(Outcome::Limits(limits)) = read(home(cli)) else {
         panic!("{name} reads the limits of its plan");
     };
-    assert!(!limits.is_empty());
+    if cli != Cli::Antigravity {
+        assert!(!limits.is_empty());
+    }
     assert!(
         limits.iter().all(|limit| (0.0..=1.0).contains(&limit.used)),
         "{limits:?}"
@@ -334,6 +336,9 @@ impl Program {
                 let path = home.join(path);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 fs::write(path, content).unwrap();
+            }
+            for variable in cli.needs().elsewhere {
+                command.env_remove(variable);
             }
             command.env("HOME", home);
         }

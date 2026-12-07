@@ -259,7 +259,14 @@ impl Run {
         let errand = Errand::new(self.cli, operation);
         let program = self.command(errand.arguments());
         let (handle, links) = os::start_errand(program, errand)?;
-        Ok(Doing { handle, links })
+        let api_key = (operation == Operation::Read)
+            .then(|| self.active_api_key())
+            .flatten();
+        Ok(Doing {
+            handle,
+            links,
+            api_key,
+        })
     }
 
     /// Queries the available models and reasoning effort levels offered by
@@ -319,25 +326,33 @@ impl Run {
         })
     }
 
-    /// Detects the active authentication mode without reading any secret
-    /// values: checks API-key environment variables (which override
-    /// subscriptions in each CLI), then the subscription login file on disk.
-    fn detect_auth(&self) -> AuthMode {
-        let needs = self.cli.needs();
-        for &var in needs.api_key_env {
+    /// Name of the first active (non-empty) API-key environment variable for
+    /// this CLI in the run's effective environment, if any.
+    fn active_api_key(&self) -> Option<String> {
+        for &var in self.cli.needs().api_key_env {
             let active = match self.env.get(var) {
                 Some(val) => !val.is_empty(),
                 None => env::var_os(var).is_some_and(|val| !val.is_empty()),
             };
             if active {
-                return AuthMode::ApiKey {
-                    source: Some(var.to_owned()),
-                    warning: API_KEY_WARNING.to_owned(),
-                };
+                return Some(var.to_owned());
             }
         }
+        None
+    }
+
+    /// Detects the active authentication mode without reading any secret
+    /// values: checks API-key environment variables (which override
+    /// subscriptions in each CLI), then the subscription login file on disk.
+    fn detect_auth(&self) -> AuthMode {
+        if let Some(var) = self.active_api_key() {
+            return AuthMode::ApiKey {
+                source: Some(var),
+                warning: API_KEY_WARNING.to_owned(),
+            };
+        }
         if let Some(home) = self.effective_home()
-            && home.join(needs.login).exists()
+            && home.join(self.cli.needs().login).exists()
         {
             return AuthMode::Subscription;
         }
@@ -633,6 +648,9 @@ pub struct Doing {
     handle: os::DoingHandle,
     /// Where to sign in, once the program of a sign-in has said it.
     links: Receiver<Link>,
+    /// Active API-key env var for `Operation::Read`, used to report
+    /// [`Outcome::ApiKey`] when the CLI has no subscription plan limits.
+    api_key: Option<String>,
 }
 
 impl Doing {
@@ -656,7 +674,16 @@ impl Doing {
     /// Waits for the program to end by itself, and says what came of the
     /// errand, or why it failed. Nothing of it is left then.
     pub fn ended(mut self) -> Result<Outcome, Error> {
-        self.handle.ended()
+        let outcome = self.handle.ended()?;
+        if outcome == Outcome::SignedOut
+            && let Some(source) = self.api_key.take()
+        {
+            return Ok(Outcome::ApiKey {
+                source: Some(source),
+                warning: API_KEY_WARNING.to_owned(),
+            });
+        }
+        Ok(outcome)
     }
 }
 

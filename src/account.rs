@@ -354,11 +354,13 @@ fn record(line: &str, waiting: &[u64], heard: &mut Heard) -> Option<u64> {
     None
 }
 
-/// A line without what a terminal reads as an escape: a colour, or the
-/// target of a link that the line shows as text too.
+/// A line without what a terminal reads as an escape: carriage-return spinner
+/// overwrites, colours, or the target of a link that the line shows as text.
 pub(crate) fn plain(line: &str) -> String {
+    let trimmed = line.trim_end_matches('\r');
+    let visible = trimmed.rsplit('\r').next().unwrap_or(trimmed);
     let mut plain = String::new();
-    let mut chars = line.chars().peekable();
+    let mut chars = visible.chars().peekable();
     while let Some(char) = chars.next() {
         match (char, chars.peek()) {
             // A control sequence ends with a letter or another final byte.
