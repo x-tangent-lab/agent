@@ -1,0 +1,616 @@
+# agent
+
+Speak to the CLI of a coding agent through one interface, whichever CLI it is: Claude Code, Codex, Antigravity, or any other that speaks the Agent Client Protocol. Each CLI is used through an interface that it has for programs, so that its binary can be swapped for another version.
+
+This describes the crate as it is on `main` on 6 December 2026.
+
+## Scope
+
+- It works at two levels. A session translates: it turns what the caller wants into arguments and bytes for the program of a CLI, and the bytes of that program into events. A run starts the program and carries those bytes itself.
+- It speaks to Claude Code (Anthropic's `claude`), to Codex (OpenAI's `codex`) and to Antigravity (Google's `agy`). It also speaks to any other program that speaks version 1 of the Agent Client Protocol, which it then knows by that protocol alone.
+- It speaks to each CLI in three modes: a one-shot run, of one prompt and one turn; a chat, of many turns, with permissions and interrupts; and the CLI's own screen, in the terminal of the caller.
+- It decides what the agent may do, by rules that mean the same for every CLI.
+- It counts the tokens that a conversation used, from its start, in the same way for every CLI.
+- It does three errands on the account that a home folder holds, the same for Claude Code, Codex and Antigravity: sign in, read the account with the limits of its plan, and sign out.
+- It says what the program of a CLI needs around it, whoever starts it: the destinations it must reach, the file that holds its login, the folder that holds its conversations, the environment that keeps it from updating itself, and the variables that would put its login elsewhere than under its home folder.
+- It does not limit how long a run takes.
+- It does not see what happens in the screen of a CLI, and does not decide what the agent does there.
+- It does not keep the history of a conversation. It does not list, move or remove the conversations that a CLI keeps. It says which folder holds them, and they are the CLI's: how the CLI lays them out there is not part of what the CLI documents.
+- It does not confine what an allowed command does: the command does all it does.
+- It never reads a login. The login stays in the home folder, where the CLI writes it.
+- It does not change the account of a home by itself, and does not copy a login from one home to another. Claude Code and Codex replace the token that renews a login each time they renew it, so two copies log each other out.
+- It does not know what an agent needs around it when the agent is known by its protocol alone. It does no errand on the account of such an agent: the protocol names no way to sign in from another machine, and no limits of a plan.
+- It must not know what confines its program, or anything of a program that uses the crate. It is given a choice of CLI and bytes, and gives back arguments, bytes and events.
+
+## Rules
+
+### The interface of each CLI
+
+A chat and a one-shot run both go through the interface that the CLI has for a chat. A one-shot run is a chat of one message that nobody answers.
+
+| | Its program | Its interface for a chat and a one-shot run | Its form for one prompt, which the crate does not use |
+|---|---|---|---|
+| Claude Code | `claude` | `claude --print`, with its input and its output streamed: it reads and writes JSON lines | Its print mode with the prompt as plain text |
+| Codex | `codex` | `codex app-server`: JSON-RPC messages, one per line | `codex exec` |
+| Antigravity | `agy` | `agy acp`, the Agent Client Protocol in its version 1: JSON-RPC messages, one per line | `agy --print`, which takes no instructions for the agent |
+| Any other agent of that protocol | The one that the caller names | Its program with the arguments of the caller, which make it speak the protocol | None that the crate knows |
+
+An errand goes through these programs:
+
+| | Sign in | Read | Sign out |
+|---|---|---|---|
+| Claude Code | `claude auth login` | `claude --print /usage --output-format=stream-json --verbose`, which reports the usage of the plan | `claude auth logout` |
+| Codex | `codex login --device-auth` | `codex app-server`, asked for the account (`account/read`) and for its limits (`account/rateLimits/read`) | `codex logout` |
+| Antigravity | `agy acp --login` | `agy --print /usage`, which reports a line for each limit | `agy acp`, with the `logout` request of the protocol |
+
+How stable each interface is:
+
+- Claude Code documents its print mode for scripts, with its input streamed too. It asks for permissions and takes interrupts with the messages that Anthropic's own SDK uses.
+- Codex calls its app server experimental. Its policy for a folder that it does not trust is one that its source calls internal, and that its own settings file refuses: its app server takes it for a thread.
+- Antigravity speaks version 1 of the Agent Client Protocol, which is a published protocol. The instructions for the agent go in a field of Antigravity's own.
+- Antigravity reads its strict mode and its hooks from files of its home folder, which the library writes whole.
+- Any other agent of the protocol is spoken to with what the protocol names, and nothing else.
+- Signing in and out are documented commands of each CLI, but for Antigravity's sign-out, which is the one of the protocol. What each prints is not documented.
+- Codex documents its sign-in with a code as beta. An account turns it on in its security settings on ChatGPT.
+- The limits of a plan come from Claude Code's report of usage in its print mode, which its SDK calls experimental, from two requests of Codex's app server, and from Antigravity's report of usage, whose lines Antigravity does not document.
+- Each of the three keeps its conversations as files, in the folder that the library names, and resumes one by its id from any working folder. With the versions checked on 26 November 2026, each resumed a conversation from another folder than the one it took place in.
+- The crate comes with a check against the real programs, to run before the binary of a CLI is swapped for another version. "Tests" says what it checks.
+
+### The modes
+
+- A one-shot run is one prompt and one turn. Nobody answers it, so what the rules ask for is denied.
+- A chat is as many turns as the caller sends messages. The caller is asked what the rules ask for, and a turn can be interrupted.
+- The screen is the CLI as a person starts it in a terminal. The person types and answers there, and the library sees nothing of it.
+
+### What a conversation is opened with
+
+A conversation takes place in the folder where its program starts. It is opened with six things, and all can be left out.
+
+| | Claude Code | Codex | Antigravity | Any other agent of the protocol |
+|---|---|---|---|---|
+| `resume`: the id of an earlier conversation to go on with | `--resume=<id>` | `thread/resume` with the id, in place of `thread/start`. Codex is told not to send the turns of before again. | `session/resume` with the id, in place of `session/new` | As Antigravity |
+| `instructions`: added to the ones that the CLI gives the agent | `--append-system-prompt=<text>` | `developerInstructions` of the request that opens the thread | `_meta.antigravity.systemPrompt.append` of the request that opens the session | The start of the first message of a new conversation, then an empty line, then the message |
+| `model`: under the name the CLI knows it by | `--model=<name>` | `model` of the request that opens the thread | The option `model` of the session | The option `model` of the session |
+| `effort`: how hard the model thinks, under the name the CLI knows the level by | `--effort=<level>` | `config.model_reasoning_effort` of the request that opens the thread | The option `thought_level` of the session | The option `thought_level` of the session |
+
+- Without `resume`, the conversation is new.
+- Without `model` or `effort`, the choice is the CLI's.
+- `permissions` says what the agent may do without asking. "What the agent may do" below says how.
+- `used` holds the tokens that a resumed conversation used before. "The count of tokens" below says how.
+- An agent of the protocol alone has no place for instructions. A conversation that is resumed has had them: they are not sent again.
+- An agent of the protocol alone that has no option `model` or `thought_level` refuses it, and the caller is told: the turn ends as failed, with the reason that the agent gave.
+- The request that opens a session of the protocol names no folder: the session is in the folder where the program runs. It names no MCP server.
+
+### A session
+
+- A session starts nothing and reads nothing by itself. The caller starts the program with the arguments of the session, writes to its standard input the bytes that the session gives, and passes what the program writes on its standard output to the session.
+- A session is prepared for a CLI, a mode, a conversation and the folder of the conversation, from the root. The paths of the rules start at that folder.
+- It gives the arguments to start the program with. Which binary to start is the caller's choice.
+  - Claude Code: `--print`, `--output-format=stream-json`, `--verbose`, `--input-format=stream-json`, the four arguments that set it to ask, then those of the conversation.
+  - Codex: `app-server`. What the conversation is opened with goes in the opening messages.
+  - Antigravity: `acp`.
+  - Any other agent of the protocol: none. The arguments of the caller make it speak the protocol.
+- It gives the files to write in the home folder of the program before it starts, each with its path from that folder and what it holds. Only Antigravity has some. The program needs a home folder of its own when there are any, since they take the place of what was there.
+- It gives the opening: what to write once the program has started.
+  - Claude Code: nothing.
+  - Codex: `initialize`, `initialized`, then the request that opens the thread.
+  - Antigravity and any other agent of the protocol: `initialize`, then the request that opens the session. The `initialize` names version 1 of the protocol, and no capability of the client.
+- It gives the bytes that send a message, which starts a turn. A one-shot run takes one message, its prompt.
+- It holds what a program cannot take yet, and gives it once it can.
+  - Codex takes a message once its thread is open. Messages that come before are held, and go in their order when Codex says that the thread is open.
+  - Antigravity, and any other agent of the protocol, takes a message once its session is open and has taken each of its settings. Messages that come before are held, and go in their order.
+  - Claude Code takes a message at once.
+- When a thread or a session does not open, the messages that waited are dropped, with the interrupt that waited for them. The caller is told by a turn that ends as failed, with the reason that the program gave. Nothing is written.
+- When a setting of a session is refused, the session is not the one the caller asked for. The caller is told in the same way, and no message is sent to that session, then or later.
+- When the answer that opens a new session names no session, the turn ends as failed: "The program opened no session." When the answer to a resumption leaves the id out, the id is the one that was resumed.
+- It gives the bytes that stop the turn. The turn then ends as interrupted.
+  - Claude Code is sent the interrupt at once. A turn that was interrupted and that says it succeeded ends as done.
+  - Codex interrupts a turn by the id of the turn, which comes when the turn starts. An interrupt for a turn that was asked for and has not started waits until it starts. When that turn never comes, the interrupt is dropped, and the next turn is not stopped in its place. With no turn that runs or comes, nothing is written.
+  - Antigravity, and any other agent of the protocol, is sent `session/cancel` when a turn runs. An interrupt that comes while a message waits goes after that message. With neither, nothing is written.
+  - In a one-shot run an interrupt is nothing: a one-shot run stops when the caller ends its program.
+- It reads the bytes that the program wrote, cut anywhere. A line whose end has not come is kept for the next read. An empty line is skipped. A line that is not JSON comes as an `other` event that holds its text.
+- A read gives the events that the bytes stand for, and the bytes to write back to the program, if any.
+- It refuses at once a request of the program that is not for a permission, so that the program never waits for an answer that will not come. The refusal says "This request is not supported." The request also comes as an `other` event.
+- It tells the caller of a one-shot run when to close the program's input: once the turn has ended. The program then ends by itself. It is not before, since the program reads the answers to its requests there.
+- It never tells the caller of a chat to close the input. The caller ends a chat when it wants, by closing the program's input.
+- It says whether a chat has work that is not over: a message that it holds, or a turn that has not ended. A program whose input is closed meanwhile may drop that work.
+
+### Events
+
+What a program says comes as events that all CLIs share. In the command each is one line of JSON, under the name given here.
+
+- `conversation` is the id of the conversation, to resume it with. It comes once, and again if the id changes. An empty id is not given.
+- `text` is text the agent wrote.
+- `thinking` is reasoning the agent shows.
+- `tool-call` says that the agent starts to use a tool. It holds an `id`, and the `name` and the `input` of the tool as its CLI names them.
+- `tool-result` says that the use of a tool ended. It holds the `id` of its call, which came before, its `output` as text, and whether it `failed`.
+- `permission` says that the agent asks whether it may do something that the rules ask for, and waits. It holds an `id`, the `action` in the terms that all CLIs share, and the `tool` and its `input` as the CLI names them, to show.
+- `usage` is the tokens that the conversation used so far.
+- `ended` says that the turn is over: `done`, `interrupted`, or `failed` with the reason.
+- `other` is a message that has no meaning in these terms, as the program wrote it.
+
+Where each event comes from:
+
+| | Claude Code | Codex | Antigravity and any other agent of the protocol |
+|---|---|---|---|
+| `conversation` | The `session_id` of its `init` message | The id of the thread, in the answer that opens it | The id of the session, in the answer that opens it |
+| `text` | Each block of text of a message of the agent | The text of an `agentMessage` item, once it is complete | The pieces of `agent_message_chunk`, joined |
+| `thinking` | Each block of thinking that has reasoning to show. A block may hold a signature and none. | A `reasoning` item, once it is complete: the parts of its summary with an empty line between them, or its text. Nothing when it shows none. | The pieces of `agent_thought_chunk`, joined |
+| `tool-call` | Each `tool_use` block | An item of type `commandExecution`, `fileChange` or `mcpToolCall` when it starts, or when it is complete if Codex did not say that it started. The name is the type, and the input is the item. | The first `tool_call` or `tool_call_update` of a tool use. The name is its `name`, or else its `kind`, or else its `title`. The input is its `rawInput`, or else its `args`. |
+| `tool-result` | Each `tool_result` block. The output is its text, or the texts of its blocks, one per line. It failed when the block says it is an error. | Such an item once it is complete. The output is what the command wrote, or else the message of the error, or else the result as JSON. It failed when its status is not `completed` or its exit code is not 0. | An update of a tool use whose status is `completed` or `failed`. The output is the texts it shows, one per line, or else the output it kept. It failed when the status is `failed`. |
+| `permission` | A request to use a tool. The id is the one of the request, the tool is the name of the tool, and the input is the one of the tool. | A request for an approval. The id is the one of the request, as text. The tool is `commandExecution`, `fileChange`, `permissions` or `mcpToolCall`, and the input is what the request holds. | `session/request_permission`. The id is the one of the request, as text. The tool and the input are named as for a tool call. |
+| `usage` then `ended` | Its `result` message gives both, in this order | `thread/tokenUsage/updated` gives a count each time it comes. `turn/completed` ends the turn. | The answer to the prompt gives the count, when it has one, then the end |
+| `done` | The result says it succeeded | The status of the turn is `completed` | The reason to stop is `end_turn` |
+| `interrupted` | The result says it did not succeed, and the caller interrupted the turn | The status of the turn is `interrupted` | The reason to stop is `cancelled` |
+| `failed` | Any other result. The reason is its `result`, or else its `subtype`. | Any other status, with the message of the error of the turn. Or a request of the session that Codex refused, with its message. | Any other reason to stop, which is the reason given. Or a request of the session that the agent refused, with its message. |
+
+- An agent of the protocol sends what it writes and what it thinks in pieces, and marks no end. Each comes as one event, before whatever the agent does next: thinking after text, text after thinking, a tool call, a request for a permission, or the end of the turn.
+- Codex tells the caller's own message back. It gives no event.
+
+### The count of tokens
+
+- A count holds four numbers. `input` is the tokens the model read, those it read from a cache and those it wrote to one included. `cached` is those it read from a cache. `stored` is those it wrote to a cache. `output` is the tokens it wrote, its reasoning included.
+- Each count covers the conversation so far, from its start, earlier runs of its program included.
+- Claude Code and the agents of the protocol count each turn. The session adds each count to what the conversation used before.
+- For a conversation that is resumed, the caller gives in `used` the last count that the earlier runs gave. The count goes on from there.
+- Codex counts the whole thread itself, and tells that count again when the thread is resumed. It is taken at its word, and `used` is not added to it.
+- Claude Code names the tokens it read apart from those of the cache: `input` is the three together. Its `stored` is `cache_creation_input_tokens`.
+- The protocol counts the same way, and counts the reasoning apart from the rest of what the agent wrote: `output` is both together.
+- A number that a CLI leaves out is 0.
+- No count holds a cost in money.
+
+### What the agent may do
+
+- What the agent may do without asking is everything, or what rules decide.
+- **Everything** is every action and every tool, without asking, searching the web included.
+- **Rules** come with whether the agent may search the web.
+- With no rule, the agent may do nothing without asking, not even read the files of its folder. That is what a conversation has when it says nothing of permissions, with no search of the web.
+- A rule names a kind of action, a target if it wants one, and a decision: allow, ask or deny.
+- A rule that has no target covers every action of its kind.
+- **Read** and **write** take a path. The rule covers that file, or that folder and all it holds. A path that has no root starts at the folder of the conversation.
+  - A path is matched by its names. `.` and `..` are worked out first. What a path leads to through a link of the file system is not followed.
+  - A name that only starts like the one of a rule is not in it: a rule on `secrets` does not cover `secrets-public`.
+  - Reading does not allow writing.
+  - A write may name several files. Each is decided by the rules for writing that cover it, and a file that none covers is asked. The strictest of them decides. A write that names no file is asked.
+- **Command** takes the first words of a command.
+  - A command is covered by its words only when it is plain: words alone, quoted or not, with nothing that a shell reads as an operator, a redirection, a comment or an expansion.
+  - A line is not plain when it holds one of `;`, `&`, `|`, `<`, `>`, `(`, `)`, `$`, a backquote, `{`, `}`, `*`, `?`, `[`, `]`, `~`, `#`, `!` or the end of a line outside quotes.
+  - It is not plain when it holds `$`, a backquote, a backslash or `!` between double quotes, a quote that is not closed, or a backslash at its end or before the end of a line.
+  - It is not plain when its first word holds `=` outside quotes, which gives the command a variable, or when it has no word.
+  - A command that is not plain is covered only by a rule that has no words.
+  - A command that is not plain is asked at least, when a rule with words denies or asks: it may run those words.
+  - A command that runs another, such as `env` or `xargs`, is covered by its own first words.
+- **Fetch** takes a domain, which covers its subdomains too. The case of letters does not count.
+  - The domain is compared with the host that the URL names, without its port and without what stands before an `@`.
+  - No domain covers a URL that holds a backslash, a space of any kind or a control character, since programs read such a URL in different ways. No domain covers a URL that names no host. Only a rule that has no domain covers them, and without one they are asked.
+- **MCP** takes a server, or one tool of it. A rule that names a tool and no server covers that tool of every server.
+- **What decides.** Where several rules cover an action, the strictest decides, whatever their order: deny, then ask, then allow. What no rule covers is asked.
+- **Looking through a folder**, to list it or to search what it holds, is decided by the rules for reading. The rules on what the folder holds count too, when they deny or ask: a folder that holds a denied file may not be searched. An allowed folder in it does not allow the folder above.
+- **A search of the web** is allowed or denied, never asked, since some CLIs cannot ask before one.
+- **Another tool of the CLI**, which is none of these, is covered by no rule: it is asked.
+
+### The action that a request stands for
+
+A request names its action in terms that all CLIs share: to read a file (`read`), to look through a folder (`look`), to write files (`write`), to run a command (`command`), to fetch a URL (`fetch`), to search the web (`search`), to use a tool of an MCP server (`mcp`), or to use another tool of the CLI, by its name (`other`).
+
+| | Claude Code, by the name of its tool | Codex, by its request | Antigravity, by the name of its tool | Any other agent of the protocol, by the kind of the call |
+|---|---|---|---|---|
+| `read` | `Read` | None: it reads through commands | `read_file`, `view_file` | `read`, with the first place the call gives |
+| `look` | `Glob`, `Grep`, `LS` | None | `list_dir`, `grep_search`, `find_by_name` | `search`, with the first place the call gives |
+| `write` | `Edit`, `MultiEdit`, `Write`, `NotebookEdit` | A change of files: each file it changes, and where it moves one | `write_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content` | `edit`, `delete`, `move`, with every place the call gives |
+| `command` | `Bash` | A command to run | `run_command` | `execute`, with the command it gives as a text or as words |
+| `fetch` | `WebFetch` | None: it fetches through commands | `read_url`, `read_url_content` | `fetch`, with the URL it gives |
+| `search` | `WebSearch` | None: it never asks before a search | `search_web` | None |
+| `mcp` | A tool named `mcp__<server>__<tool>` | A tool of an MCP server, which Codex asks for as the server would ask its user. The tool is the one of that server whose use has started. | None by its name | None |
+| `other` | Any other tool, by its name | Input for a program that a command started, as `writeStdin`. Permissions that the agent asks for, as `permissions`. | As for any other agent of the protocol | Any other kind, and a `read`, a `search` or a change that gives no place, by the name of the tool |
+| Allowed by the session itself | `ToolSearch`, `TodoWrite`, `EnterPlanMode`, `ExitPlanMode`, `Skill`, `Agent`, `TaskStop` | None | `list_permissions`, `invoke_subagent`, `manage_subagents`, `send_message` | `think` |
+
+- The session allows by itself what a CLI does that acts on nothing outside the conversation: loading the description of a tool, keeping a list of what to do, planning, reading the instructions of a skill, seeing what was granted, or starting and stopping a subagent. The actions of a subagent are asked in their turn.
+- Codex gives a command to a shell, as `<shell> -lc '<line>'`. The action is the line that the agent wrote, when the shell is `bash`, `sh` or `zsh`. Any other command is the action as Codex gives it.
+- Codex names the files of a change when the change starts, before it asks. A request for a change that Codex did not say had started names no file.
+- A tool of Antigravity that the library does not know by its name, or whose input does not hold what its action needs, is read as the protocol says of the call, as for any other agent.
+- A call of the protocol that gives no command or no URL has an empty one, which no rule with a target covers.
+- Claude Code's tools that look through a folder may name none. That is the folder of the conversation.
+
+### How each CLI is set to ask before everything
+
+Each CLI is set to ask before everything it does, whatever the permissions. The session answers each request: what the rules allow or deny at once, and the rest by asking the caller. With everything allowed, the session allows each request.
+
+| | How it asks | Searching the web |
+|---|---|---|
+| Claude Code | A rule of its settings that asks before any tool, given for the run: `--settings={"permissions":{"ask":["*"]}}`, with `--permission-mode=default`. It asks on its standard output, as it does for Anthropic's SDK: `--permission-prompt-tool=stdio`. Only the settings of the user are loaded, `--setting-sources=user`: those of the working folder, which could allow more or run hooks, are not. | It asks, and the session allows or denies. |
+| Codex | Its policy for a folder that it does not trust, `approvalPolicy` `untrusted`, which asks before every command and every change of a file. Its own sandbox is off, `danger-full-access`, so that what is allowed does all it does. | On or off: `config.web_search` is `disabled` unless the agent may search. |
+| Antigravity | Its strict mode, in a file of its home folder: `.gemini/antigravity-cli/settings.json` holds `{"toolPermission":"strict"}`. The session also sets the mode of the session to `default`, in which Antigravity asks: a user may have saved another one as the mode sessions start in. | A hook, in the file `.gemini/config/hooks.json` of its home folder, stops each search with "Searching the web is not allowed." When the agent may search, the file holds no hook. |
+| Any other agent of the protocol | It asks as it is set to. The protocol has no setting that makes an agent ask before everything. | As it is set to. |
+
+### How a request is answered
+
+- What the rules allow or deny is answered at once, and the caller is not told.
+- In a chat, what the rules ask for comes as a `permission` event, and the caller answers: allow, allow from now on, or deny.
+- In a one-shot run, the session denies what the rules ask for: nobody is there to answer.
+- An answer that allows from now on allows the same action again, without asking, for as long as the session lasts.
+- An action that does not name what it acts on is allowed this once, and asked again: it would stand for all of its kind. Another tool of the CLI names nothing. Nor does a read with no path, a command or a URL that is empty, a write with no file, or a tool of an MCP server without its server or its name.
+- Each CLI is given its plain allow or its plain denial, for this once. It is never given an answer of its own that would hold from now on, since the CLI would keep it.
+  - Claude Code is given the input of the tool back as it asked it. A denial says "This action was denied."
+  - Codex is given `accept` or `decline`. Permissions that the agent asks for, which would last, are given for the turn, or not at all.
+  - An agent of the protocol is given the option, among the ones it offers, that allows once or rejects once. When it offers none, the answer is that the request is cancelled.
+- Each request gets one answer. An answer to a request that does not wait writes nothing: one that was answered, one that the program never made, or one that the program took back.
+- The end of a turn takes back every request of that turn.
+
+### A run
+
+- A run names a CLI, and may name its program, arguments of the CLI's own, variables, a folder, a home folder, a prompt and a conversation.
+- The run is one-shot when it has a prompt, and a chat when it has none.
+- The program is the one that the run names: a path, or a name that is looked for where the system looks for programs. Without one, it is the one that the makers of the CLI install, by its name: `claude`, `codex` or `agy`. An agent of the protocol alone has none, and a run of one that names none is refused: "an agent known by its protocol alone needs its program".
+- The program starts with the arguments of its session, then with the arguments of the CLI's own that the run names. Those pass on what the library has no word for.
+- The program starts in the folder that the run names, where the conversation takes place. Without one, that is the folder of the caller.
+- The program gets the environment of the caller, with what keeps it from updating itself, then the variables that the run names, which add to it or give another value there.
+- A home folder that the run names is where the program keeps everything: it is the `HOME` of the program, and the variables that would put its login elsewhere are taken away. Without one, the home folder is the caller's.
+- The files of the session are written in the home folder that the run names before the program starts, with the folders that lead to them. A CLI that has such files needs that home folder, and a run without it is refused: "Antigravity needs a home folder of its own, where its settings take the place of the ones there".
+- The standard error of the program is the caller's own.
+- Once the program has started, the run writes the opening, then the prompt of a one-shot run.
+- A run gives the caller a speaker and the events. The events come in the order the program said them, and none comes once the run is over. The run goes on whether its events are taken or not.
+- Through the speaker the caller of a chat asks for a message, the answer to a request for a permission, or an interrupt. Each is written to the program in the order it was asked, when the program can take it. Asking does not wait for that.
+- A one-shot run takes nothing after its prompt: what is asked of it through the speaker is lost.
+- Neither side waits for the other. A program that writes before it reads, or that never reads, holds nothing up. When the program reads no more, what was still to be written is dropped.
+- A one-shot run closes the program's input once the turn has ended and all is written. The program then ends by itself.
+- A chat ends when the caller lets go of the speaker, and cuts nothing short. The turns that were asked for run to their end first, whatever the program does when its input ends. Then the program's input is closed, and the program ends by itself.
+- Once the caller has let go of the speaker, what the agent asks for is denied, since nobody is left to answer: a request that waited then, and one that comes after.
+- A run leaves nothing behind. The program runs in a process group of its own, and what it started and left there is killed in three cases: when the program has ended, when the caller lets go of the run, and when the caller itself is gone, however that happened.
+- Letting go of the run kills the program and what is in its group at once, and returns once that is done.
+- A shell, `/bin/sh`, ends the group when the caller is gone. It waits on a pipe of the caller: the end of the pipe tells it that the caller is gone. It is in a group of its own, so that a key that interrupts the caller in a terminal does not take it too.
+- When the program has ended, what it wrote before is still read. A process that it left behind may hold its output open, and is not waited for.
+- The caller can wait for the program to end by itself, and is told how it ended. Nothing of the run is left then. The events that were not taken are lost.
+
+### The CLI's own screen
+
+- A run opens the CLI's own screen in the terminal of the caller, for its conversation, and waits for the person to leave it. It then says how the program ended.
+- The program gets the arguments of its screen, then the arguments of the CLI's own that the run names. It gets the folder, the home folder and the environment that a run gives.
+- The program has the terminal. It stays in the process group of the caller, which the terminal serves: what it starts there is the person's.
+- The prompt of the run does not count.
+- The rules do not apply, since the library sees nothing of the screen: the CLI asks the person, as it is set to. The files that set a CLI to ask are not written.
+
+| | The arguments of its screen |
+|---|---|
+| Claude Code | Those of the conversation: `--resume=<id>`, `--append-system-prompt=<text>`, `--model=<name>`, `--effort=<level>` |
+| Codex | `resume` and the id for a conversation that is resumed, `--model=<name>`, and the settings `--config=model_reasoning_effort=<level>` and `--config=developer_instructions=<text>`, each value between quotes as JSON writes a text |
+| Antigravity | `--model=<name>` and `--conversation=<id>`. Its screen has no place for instructions or for an effort, and a run that has one is refused: "Antigravity's screen takes no instructions and no effort". |
+| Any other agent of the protocol | None. It is refused: "an agent known by its protocol alone has no screen that the library knows of". |
+
+### What the program of a CLI needs around it
+
+The library says it for whoever starts the program, wherever it runs.
+
+| | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| The destinations it must reach, when its login is the one of a subscription | `api.anthropic.com:443`, and `platform.claude.com:443`, where it renews its login | `chatgpt.com:443`, and `auth.openai.com:443`, where it renews its login | `daily-cloudcode-pa.googleapis.com:443`, `oauth2.googleapis.com:443`, where it renews its login each time it starts, and `www.googleapis.com:443`, where it reads the limits of the plan |
+| The file that holds its login on Linux, from the home folder | `.claude/.credentials.json` | `.codex/auth.json` | `.gemini/antigravity-cli/antigravity-oauth-token` |
+| The folder that holds its conversations, from the home folder | `.claude/projects` | `.codex/sessions` | `.gemini/antigravity-cli/conversations` |
+| The environment that keeps it from replacing itself with a newer version | `DISABLE_AUTOUPDATER=1` | None: Codex has no variable for this | `AGY_CLI_DISABLE_AUTO_UPDATE=true` |
+| The variables that put its settings and its login elsewhere than under its home folder | `CLAUDE_CONFIG_DIR` | `CODEX_HOME` | None |
+
+- The destinations are those the program needs to work, to renew its login, and for the errands on its account. It asks for others, such as those of its telemetry, and works without them.
+- Each CLI keeps its settings under its home folder too.
+- A conversation that is to be resumed has to be in the folder of the conversations, under the id it has.
+- For an agent that is known by its protocol alone, all of this is empty.
+
+### An errand on an account
+
+- An errand is on the account that a home folder holds. It signs in, reads the account, or signs out.
+- **Sign in** is in place of the account that the home holds, if any. Signing in again is how the account of a home changes.
+- A sign-in gives a link to open in any browser, on any machine.
+  - Codex then shows a code to type on that page. A sign-in with a code needs no port of this machine that a browser comes back to.
+  - The page of Claude Code and of Antigravity shows a code instead, which goes back to the program.
+- **Read** says whether the home is signed in, and the limits of its plan. It takes no token.
+- A limit holds the models it covers when it covers some of them, as the CLI names them, the length of its window in minutes when the CLI says it, the share of it that is used, from 0 to 1, and when the window starts again, in seconds since 1970, when the CLI says it. A window that has not started has no end yet.
+- **Sign out.** Claude Code and Codex also cancel the login on their servers when they sign out, and Codex does when it signs in in place of another account.
+- An errand says what came of it: signed in, signed out, or the limits of the plan. Or it says why it failed.
+- An errand works at two levels, as a conversation does. At the first it starts nothing: the caller starts the program of the CLI with the arguments of the errand and the home folder as `HOME`, writes to its input what the errand gives, passes it what the program writes on its standard output and its standard error, both on one pipe, and asks for the outcome once the program has ended, saying whether it ended well.
+- An errand reads the bytes that the program wrote, cut anywhere, line by line. It takes out what a terminal reads as an escape: a colour, or the target of a link that the line shows as text too.
+- The link of a sign-in is the first `https://` word that the program writes. A link may be written as it would be in HTML: `&amp;` is read as `&`.
+- Codex's code is the one word that stands alone on a line, on the first such line after the link. The link is given once the code has come too.
+- The code that a page gave is written to the program on a line of its own, without the spaces around it. What the program wrote before without ending its line, such as a prompt that waits for the code, is taken as a line.
+- A sign-in keeps the input of its program open until the program ends, since it may wait for a code. Another errand closes it once each of its requests has its answer, which is at once when it has none.
+- A sign-in succeeded when its program ended well. So did a sign-out of Claude Code or of Codex. Antigravity's sign-out succeeded when its `logout` request was answered without an error.
+- Why an errand failed is what the program said last: its last line that is not empty, or the message of the error that answered a request. When the program said nothing, the reason is "the program ended without saying why".
+- A time that a CLI writes as a date, such as `2026-12-03T07:14:07Z`, is turned into seconds since 1970. A fraction of a second is dropped. A time that is not written so, or that is before 1970, gives none.
+
+How each CLI's account is read:
+
+- **Claude Code** reports the usage of its plan in one message. A home that is signed out gets no such report: when the program ended well without one, the home is signed out, and when it did not end well, the errand failed. A report without a list of limits, as when Claude Code cannot reach its servers, is a failure: "Claude Code could not read the limits of the plan".
+  - A limit covers the model that its scope names, or else the surface that it names, or else the whole plan.
+  - Its window is 300 minutes when its kind is `session`, and 10080 minutes, a week, when its kind starts with `weekly`. Any other kind has no length.
+  - The share used is its `percent`, as a share. A limit that has none is left out.
+- **Codex** answers two requests. When the account is none, the home is signed out. Otherwise each limit that it reports has up to two windows, and each window is a limit: it covers the models that the name of the limit says, or the whole plan when it has no name, with its length, the percent used and its end as Codex gives them.
+- **Antigravity** reports one line for each limit, in four parts with tabs between them: the models it covers, its window, the share that remains as a percent, and when it starts again.
+  - A window that starts with "Weekly" is 10080 minutes, and one that starts with "Five Hour" is 300. Any other has no length.
+  - The share used is what does not remain.
+  - A window that has not started says 1970, and has no end.
+  - A home that is signed out gets no such line, and is told that authentication is required: the home is then signed out. The input of the program is closed at once, so that Antigravity says so at once.
+- For Codex and Antigravity, whether the program ended well does not count for a read.
+
+At the second level, a run does the errand:
+
+- It starts the program of the errand with the program, the folder, the home folder and the environment of the run. The conversation, the prompt and the arguments of the CLI's own do not count. A run without a home folder does the errand on the home of the caller.
+- It reads what the program writes on its standard error with what it writes on its standard output.
+- It gives the caller where to sign in, once the program of a sign-in has said it. The caller that waits for it is told that there is none once the program has ended without saying it, as the program of another errand does.
+- It gives the program the code that the page gave.
+- It waits for the program to end by itself, and says what came of the errand. It does not wait for a process that the program left behind and that holds its output open.
+- It leaves nothing behind, as a run of a conversation does: the program is in a process group of its own, with the same shell that ends it when the caller is gone, and letting go of the errand kills it.
+- An errand for an agent that is known by its protocol alone is refused: "Acp has no errand on an account that the library knows of".
+
+## The library
+
+A program that uses the crate can:
+
+- Choose a CLI, as a `Cli`: `ClaudeCode`, `Codex`, `Antigravity`, or `Acp` for an agent that is known by its protocol alone.
+- Ask a CLI for the name of its program as its makers install it (`Cli::program`), for the arguments of its screen for a conversation (`Cli::screen`), and for what its program needs around it (`Cli::needs`). That is a `Needs`, which holds `destinations`, `login`, `conversations`, `no_update` and `elsewhere`.
+- Say what a conversation is opened with, as a `Conversation`: the id to resume, the instructions, the model, the effort, the `Permissions` and the `Usage` it used before. A conversation that says nothing is new, with no rule and no search.
+- Say what the agent may do, as `Permissions`: `Everything`, or `Restricted` with rules and whether the agent may search.
+- Write rules, each a `Rule` that holds what it covers, a `Covers` (`Read`, `Write`, `Command`, `Fetch` or `Mcp`), and what it decides, a `Ruling` (`Allow`, `Ask` or `Deny`).
+- Ask what permissions decide for an `Action` of a conversation in a folder (`Permissions::decide`).
+- Translate for a program that it starts itself, with a `Session`, made by `Session::new` for a `Cli`, a `Mode` (`OneShot` or `Chat`), a conversation and a folder.
+- Ask a session for the arguments (`Session::arguments`), the files of the home folder (`Session::files`), the opening (`Session::opening`), the bytes of a message (`Session::message`), the bytes of the answer to a request, with a `Decision` (`Session::answer`), and the bytes of an interrupt (`Session::interrupt`).
+- Give a session what the program wrote (`Session::read`), and get a `Reading`: its `events`, and the `reply` to write back.
+- Ask a session whether a one-shot run has nothing more to write (`Session::done_writing`), and whether a chat has work that is not over (`Session::busy`).
+- Read what the program says as an `Event`: `Conversation`, `Text`, `Thinking`, `ToolCall`, `ToolResult`, `Permission`, `Usage`, `Ended` with an `End` (`Done`, `Interrupted` or `Failed`), or `Other`.
+- Answer a request with a `Decision`: `Allow`, `AllowAlways` or `Deny`.
+- Describe a run, as a `Run`, which holds what the keys of the command hold. `Run::new` gives a chat with the program that the makers of a CLI install, in the folder and with the environment of the caller.
+- Start a run (`Run::start`), which gives a `Speaker` and a `Running`.
+- Ask through the speaker (`Speaker::ask`) for a `Request`: `Message`, `Answer` or `Interrupt`. Letting go of the `Speaker` ends a chat.
+- Take the events of the `Running` one by one, and wait for the program to end (`Running::ended`). Letting go of the `Running` kills the run.
+- Ask a run which program it starts (`Run::binary`).
+- Open the CLI's own screen for a run (`Run::terminal`).
+- Do an errand at the first level, with an `Errand`, made by `Errand::new` for a `Cli` and an `Operation` (`SignIn`, `Read` or `SignOut`). It gives its arguments, its opening, the `Link` of a sign-in, with its `url` and its `code`, the bytes that give the program the code, whether it has nothing more to write, and its `Outcome`: `SignedIn`, `SignedOut`, or `Limits`, which holds each `Limit` of the plan with its `covers`, `window_minutes`, `used` and `resets_at`.
+- Do an errand with a run (`Run::errand`), which gives a `Doing`: wait for the link (`Doing::link`), give the code (`Doing::code`), and wait for what came of it (`Doing::ended`). Letting go of the `Doing` kills the errand.
+
+The features of the crate, in `Cargo.toml`:
+
+- `serde` lets a run be read from data, under the names of the keys of the command, and lets what a chat is asked and what a run tells be read and written as data: requests, events, and what came of an errand. It brings the `clic` crate, which says where a path was written.
+- `command` builds the `agent` command. It turns `serde` on, with the chain of the `clic` crate. It is on by default.
+- With neither, a run, its requests and its events are not read or written as data, and the crate does not depend on the `clic` crate.
+
+## The command
+
+`agent` takes a verb, then a description as a chain, which the `clic` crate reads: TOML files and operations on single keys, applied in order. The description holds what the library is given, under the same names.
+
+- `agent run` does a run: one-shot when the description has a prompt, a chat when it has none.
+- `agent terminal` opens the CLI's own screen for the same description.
+- `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder of that run, with its program.
+
+The description:
+
+| Key | Type | When it is left out | What it is |
+|---|---|---|---|
+| `cli` | `claude-code`, `codex`, `antigravity` or `acp` | It is an error | The CLI. `acp` is a program that the library knows by the Agent Client Protocol alone. |
+| `program` | Text | The one that the makers of the CLI install: `claude`, `codex` or `agy`. `acp` has none, and needs it. | The program of the CLI: a name, which is looked for where the system looks for programs, or a path. |
+| `arguments` | List of texts | None | Arguments of the CLI's own. They follow the ones that the library gives. For `acp`, they hold what makes the program speak the protocol. |
+| `[env]` | Table of texts | None | Variables to add to the environment of the command, which the program gets, or to give another value there. |
+| `cwd` | Path | The folder of the command | The folder the program starts in, which is where the conversation takes place. |
+| `home` | Path | The home folder of the command | The home folder of the program, where it keeps its login and where the files that set it to ask are written. A run of Antigravity needs one of its own. |
+| `prompt` | Text | The run is a chat | The one prompt of a one-shot run. |
+| `[conversation]` | Table | Each of its keys is left out | What the conversation is opened with. |
+| `conversation.resume` | Text | The conversation is new | The id of the conversation to go on with. |
+| `conversation.instructions` | Text | None | Instructions for the agent. |
+| `conversation.model` | Text | The CLI chooses | The model. |
+| `conversation.effort` | Text | The CLI chooses | How hard the model thinks. |
+| `conversation.permissions` | `"everything"`, or a table | A table with no rule and no search | What the agent may do without asking. |
+| `conversation.permissions.search` | `true` or `false` | `false` | Whether the agent may search the web. |
+| `[conversation.permissions.rules.<name>]` | Table | No rule | A rule, under a name. |
+| `kind`, in a rule | `read`, `write`, `command`, `fetch` or `mcp` | It is an error | The kind of action. |
+| `decision`, in a rule | `allow`, `ask` or `deny` | It is an error | What the rule decides. |
+| `path`, in a rule | Path | The rule covers every action of its kind | The target of a rule of kind `read` or `write`. |
+| `command`, in a rule | Text | The same | The target of a rule of kind `command`: its first words, with spaces between them. |
+| `domain`, in a rule | Text | The same | The target of a rule of kind `fetch`. |
+| `server` and `tool`, in a rule | Texts | The same | The target of a rule of kind `mcp`. |
+| `[conversation.used]` | Table of `input`, `cached`, `stored` and `output`, each a whole number | Each is 0 | The tokens that a resumed conversation used before, as the last count of its earlier runs said them. |
+
+- A key that is none of these is an error.
+- A `program` that holds no `/` is a name. Any other is a path.
+- A path of `program`, `cwd` or `home` that has no root starts where it is written: at the folder of the file that gives it, or where the command is typed when an operation gives it.
+- A path of a rule stays as it is written, since it starts at the folder of the conversation.
+- A rule whose target is not the one of its kind is refused, as in "`domain` is for a rule of kind `fetch`". A `command` that holds no word is refused: "`command` holds no word".
+- `agent terminal` does not use `prompt`, the permissions or `used`.
+- The three errands use `cli`, `program`, `[env]`, `cwd` and `home`, and nothing else.
+
+`agent run` prints each event as one line of JSON:
+
+| Line | What it says |
+|---|---|
+| `{"conversation":"0b0d"}` | The id of the conversation, to resume it with. |
+| `{"text":"Jupiter."}` | Text the agent wrote. |
+| `{"thinking":"…"}` | Reasoning the agent shows. |
+| `{"tool-call":{"id":"t1","name":"Bash","input":{…}}}` | The agent starts to use a tool. |
+| `{"tool-result":{"id":"t1","output":"…","failed":false}}` | The use of that tool ended. |
+| `{"permission":{"id":"p1","action":{"command":"rm -r build"},"tool":"Bash","input":{…}}}` | The agent asks whether it may do something, and waits. The action is one of `read`, `look`, `write`, `command`, `fetch`, `mcp` and `other`. |
+| `{"usage":{"input":12,"cached":0,"stored":0,"output":3}}` | The tokens that the conversation used so far, from its start. |
+| `{"ended":"done"}` | The turn is over. It is `"interrupted"` after an interrupt, and `{"failed":"…"}` with the reason when it failed. |
+| `{"other":…}` | A message that has no meaning in these terms, as the program wrote it. |
+
+In a chat, `agent run` reads what to ask of the agent on its input, one line of JSON for each request:
+
+| Line | What it asks |
+|---|---|
+| `{"message":"…"}` | A message for the agent, which starts a turn. |
+| `{"answer":{"request":"p1","decision":"allow"}}` | The answer to the request for a permission that had this id: `allow`, `allow-always`, which allows the same action from now on, or `deny`. |
+| `"interrupt"` | Stop the turn. |
+
+- The end of its input ends the chat, once the turns that were asked for are over.
+- An empty line is skipped. A line that is not a request is said on the standard error, as "agent: not a request: …", and the chat goes on.
+- A one-shot run reads nothing.
+- What the program writes on its standard error comes out on that of the command.
+- When what it prints can no longer be written, as when its reader has left, the command ends the run: nobody would know what the agent does.
+
+An errand prints what came of it as one line of JSON:
+
+- `"signed-in"`, `"signed-out"`, or the limits of the plan, as `{"limits":[{"covers":"Fable","window_minutes":10080,"used":0.73,"resets_at":1796191200}]}`.
+- A limit that covers the whole plan covers `null`. A window whose length the CLI does not say has `null` minutes. A window that has not started resets at `null`.
+- `agent account` on a home that is signed out prints `"signed-out"`.
+- A sign-in prints first where to sign in, as `{"link":{"url":"…","code":"75HG-QYFPV"}}`, with the code to type on the page, or `null` when the page gives one. The command then reads that code on its input, as one line.
+
+The command ends with:
+
+- For `agent run` and `agent terminal`, the status of the program, or 128 plus the number of the signal that ended the program, as in a shell.
+- For an errand, 0 when it printed what came of it, and 1 when the errand failed. It then says why on the standard error.
+- 125 when it cannot run what it is given: a verb that is not one of the five, a description that is wrong, a program that cannot be started, or a run that the library refuses. It says why on the standard error, after "agent: ". For a verb that is wrong, that is how the command is used. For a description, it is what is wrong, after the file or the operation that wrote it.
+- 125 also when it can no longer print what the agent says.
+
+One file serves a one-shot run and a chat. This is the first example of the README, which holds the examples that the tests run:
+
+```toml
+# agent.toml
+cli = "claude-code"
+
+[conversation]
+instructions = "Answer in one word."
+
+# The agent may read the files of its folder, but for those of `secrets`,
+# and run `cargo test` with any arguments. What no rule covers is asked in a
+# chat, and denied in a one-shot run.
+[conversation.permissions.rules.folder]
+kind = "read"
+path = "."
+decision = "allow"
+
+[conversation.permissions.rules.secrets]
+kind = "read"
+path = "secrets"
+decision = "deny"
+
+[conversation.permissions.rules.tests]
+kind = "command"
+command = "cargo test"
+decision = "allow"
+```
+
+```console
+$ agent run agent.toml prompt="Which planet is the largest?"
+{"conversation":"0b0d"}
+{"text":"Jupiter."}
+{"usage":{"input":12,"cached":0,"stored":0,"output":3}}
+{"ended":"done"}
+$ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And the smallest?"}' | agent run agent.toml
+{"conversation":"0b0d"}
+{"text":"Jupiter."}
+{"usage":{"input":12,"cached":0,"stored":0,"output":3}}
+{"ended":"done"}
+{"text":"Mercury."}
+{"usage":{"input":24,"cached":0,"stored":0,"output":6}}
+{"ended":"done"}
+```
+
+## Requirements and limits
+
+- A run, and an errand that a run does, need Linux 5.3 or later: the run watches the program through a file descriptor of its process.
+- They need `/bin/sh`, which ends the program when its caller is gone.
+- To use a CLI, the host has the CLI of the agent, signed in.
+- A session, and an errand at the first level, start nothing.
+- A process that has left the process group of the program is not ended. A process does that by starting a group or a session of its own.
+- The rules match a path by its names. What a path leads to through a link of the file system is not followed.
+- The library does not see what a CLI does without asking:
+  - Codex reads and fetches only through commands, so its reads and fetches are asked as commands.
+  - Codex runs a tool of an MCP server that says it only reads without asking, unless its settings set that server to ask.
+  - Antigravity runs the commands of the hooks that the working folder holds. What such a hook allows by itself does not get past the strict mode, as checked on 27 November 2026.
+  - An agent known by its protocol alone asks for what it asks for.
+- Antigravity keeps its login in the keyring of a machine that runs one, such as a desktop, where every home finds the same one. The library does not keep it in the home folder there.
+- Antigravity's two files of its home folder are written whole, in place of what was there.
+- A sign-in of Codex needs the sign-in with a code turned on in the security settings of the account on ChatGPT.
+- For Antigravity, the code that a page gives works only with the program that printed the link. A code that comes after that program ended is of no use. The program gives up when its input ends without a code.
+- With no login at all, a turn of Codex did not say that it was not signed in: it tried again and waited for the network. This was seen on 27 November 2026.
+- The versions that are known to have passed the check against the real programs are those of 24 and 25 November 2026, with the check as it was then: Claude Code 2.1.332, Codex 0.161.0 and Antigravity 1.5.16. The exchanges that the tests replay were made on 27 November 2026, with Claude Code 2.1.332. They do not say the versions of Codex and of Antigravity.
+
+## Files
+
+- `src/lib.rs`: it has the README as its documentation. It holds what all the CLIs share: the choice of a CLI, what its program needs, the modes, a conversation, the events, the count of tokens, a limit of a plan, and the session.
+- `src/rules.rs`: what the agent may do: the permissions of a conversation, the rules they hold, the actions an agent asks for, and what the rules decide for each.
+- `src/run.rs`: a run of the program of a CLI: it starts it, carries bytes between it and the session or the errand that speaks to it, and tells the caller what it says.
+- `src/account.rs`: what is done with the account that a home folder holds: signing in, reading whether it is signed in and the limits of its plan, and signing out.
+- `src/claude.rs`: Claude Code: the arguments of its print mode, the JSON lines it reads and writes there, and the actions its tools stand for.
+- `src/codex.rs`: Codex: its app server, the JSON-RPC messages of a chat there, and the actions its requests stand for.
+- `src/antigravity.rs`: Antigravity: the arguments of `agy acp`, the files of its home folder that set it to ask, and what it has of its own there.
+- `src/acp.rs`: the Agent Client Protocol, in its version 1: the messages that an agent which speaks it takes and writes.
+- `src/read.rs`: what reading a run from data needs besides the names of its keys: a path that starts where it was written, and permissions that are a word or a table of rules.
+- `src/json.rs`: reading the fields of a JSON message.
+- `src/main.rs`: the `agent` command.
+
+The files of the tests are under "Tests".
+
+## Tests
+
+`cargo test` runs all of these but the check against the real programs. None of them needs a login or uses a token. The tests use a stand-in for `claude`, `tests/stand-in/claude`, which is a Python script, and `tests/ticks/mod.rs`, which tells whether a program that a test started still runs.
+
+- **The rules** (`tests/rules.rs`). What the rules decide for an action is the same in each order of the rules. A path covers what it names and what lies in it, by whole names. Looking through a folder counts what is denied or asked in it. A command is covered by its first words only when it is plain, with a list of lines that a shell reads as more than words. A domain covers itself and its subdomains, and nothing that only looks like it. An MCP rule covers a server or one tool. What no rule covers is asked, and a search is allowed or denied.
+- **A chat, with messages written by hand** (`tests/chat.rs`), since the real CLIs do not send them on demand. Each request of each CLI gets one answer. Nothing is asked of a Codex thread that did not open. An interrupt for a Codex turn that never came stops no other. An Antigravity session takes messages once it is as the caller asked. What comes in pieces comes whole and in order. A one-shot run denies what is asked and ends its input with the turn. Allowing from now on allows the same action without asking, and gives each CLI its plain allow. Each CLI is set to ask before everything. The rules answer each CLI by the action it asks for. An agent known by its protocol gets what the protocol names. The count of tokens covers the whole conversation.
+- **Recorded exchanges** (`tests/replay.rs`, `tests/recorded/`). Twelve exchanges that the check made with the real CLIs are replayed: each of the three, one-shot and chat, new and resumed. A line of a recording starts with `!` for what was asked of the session, with `>` for what the session then wrote, and with `<` for what the program wrote. What is long or personal was cut from the program's lines. With the program's lines, a session writes what it wrote then, gives the same kinds of events in the same order, and does both the same wherever the lines are cut. Each result of a tool follows its call. An interrupt at any point of the Codex chat asks Codex once to stop the turn of that point, and asks nothing when there is none.
+- **Errands** (`tests/account.rs`), with what the real programs wrote on 27 November 2026, cut down. One byte at a time and all at once read the same. Each CLI says where to sign in its own way, and the library gives the page and the code alike. Each CLI's account is read: signed in with its limits, signed out, and for Claude Code without its servers. No test here starts a program.
+- **Times** (in `src/account.rs`). Day after day from 1970 to 2400, the start of each day comes a day after the one before. The hour, a fraction of a second and an offset count, and what is not such a time gives none.
+- **Runs of the stand-in** (`tests/run.rs`). A program that floods or never reads holds nothing up: a prompt of more than a million bytes and twenty thousand texts, both larger than a pipe, pass whole and in order. What a chat is asked reaches the program in order, until the caller lets go. Letting go of a chat lets its turns end and denies what is asked. A run leaves nothing behind, whether its program ends by itself or the caller lets go of it. An errand ends with its program, and leaves nothing behind.
+- **The command** (`tests/command.rs`). A chat reads requests and prints events line by line until its input ends. The command ends as its program ended, and with 125 when it cannot run it. A command that is killed leaves nothing behind. Arguments, variables and a folder of the description reach the program, and each path starts where it is written.
+- **The README** (as the documentation of the library). The code of the first example is built and not run, since it starts the real `claude`. The second example, which is code alone, is run. No test types the commands of the first example. One did until 6 December 2026: the decisions say why it is gone.
+- **The check against the real programs** (`tests/contract.rs`). It does not run unless it is asked for:
+
+  ```text
+  cargo test --package agent --test contract -- --ignored
+  ```
+
+  - It needs each CLI installed and signed in, and it uses tokens.
+  - A test runs one CLI alone when it is named: `claude_code`, `codex` or `antigravity`. The test `acp` speaks to Antigravity's program as to an agent that is known by the protocol alone.
+  - `AGENT_CLAUDE`, `AGENT_CODEX` and `AGENT_ANTIGRAVITY` name the binaries to check, in place of the ones on the `PATH`.
+  - `AGENT_ANTIGRAVITY_HOME` names a home folder of Antigravity's own, which holds its login.
+  - `AGENT_RECORD` names a folder to keep each exchange in.
+  - It reads each account, which is signed in and has limits, each with a share used of at most the whole. It reads the account of a home that holds nothing, which is signed out.
+  - It runs each CLI through a session, in a folder of its own. In a one-shot run the agent reads a file with a tool and follows its instructions, the conversation is kept where the library says, and another program goes on with it and with its count of tokens. In a chat the agent asks before it writes and does it once allowed from now on, does not do what is denied, stops when it is interrupted, and another program goes on with the chat.
+  - It runs with rules. It runs nothing with everything allowed, and it does not sign in or out.
+
+## Decisions
+
+- **Through the interface that each CLI documents.** An outside program is used through its stable and documented interface, so that its binary can be swapped for another version. This is a rule of the owner, in `AGENTS.md`. The check against the real programs is there for it.
+- **No wrapper program and no JavaScript.** On 24 November 2026 the owner decided that each CLI is spoken to directly, by the crate, in place of a wrapper program for each agent that speaks the Agent Client Protocol. Both wrappers were JavaScript.
+- **Three modes for the three CLIs.** On 25 November 2026 the owner asked for a one-shot run, a chat and the CLI's own screen, for all three.
+- **A library and a command.** On 25 November 2026 the owner decided that a crate that does a job is both. The command does the job from a description that holds what the library is given, under the same names, and can do nothing that the library cannot.
+- **A limit is stated, and no more.** On 25 November 2026 the README of this crate said how a caller covers one of its limits. The owner answered: "What did I say about not spilling information between library / crates ?" The rule since then covers the README, the comments, the messages and the examples of the crate: when the crate has a limit, it states the limit and stops, and gives no advice that points outside the crate.
+- **A tool of its own.** On 25 and 26 November 2026 the library was read as a tool that another project could use, and was given what it lacked for that, each approved by the owner: any agent that is known by the protocol alone, an answer that allows from now on of which nothing outlasts the run, a run that leaves nothing behind also when its caller is killed, arguments, variables and a folder passed on to the program, a chat whose turns end before its input is closed, and where each CLI keeps its conversations.
+- **A chain.** On 26 November 2026 the owner designed how a command takes its description: "just a list of strings, multiple toml / override can be chained". Things that have keys are tables under names, never a list, which is why each rule is under a name. The owner's reason: with a list, "should we override ? or extend ?" has no answer. A path is "relative to the file it is in (or the working dir when passed as argument)".
+- **Few examples.** On 26 November 2026 the owner asked that a README show few examples, each with several capabilities and a comment for each.
+- **The library is frozen.** On 26 November 2026 the owner wrote: "ok, looks good. those libraries should be stable from now on. do not make a change to those libraries without my approval (bug fixing, adding feature, etc)." The rule is in `AGENTS.md`: nothing in the library changes without the owner's yes, not to fix a bug, not to add a feature. Whoever finds something wrong or missing says what it is and what the change would be, and waits.
+- **Every CLI or none.** On 27 November 2026 the owner wrote: "if we add something to lib/agent, it needs to be present in all the agent CLIs." A field or an event that one CLI alone fills makes a caller treat CLIs apart, which is what the library is there to avoid. What is added is read from the live interface of each CLI, not from the files it keeps.
+- **No cost in money.** Claude Code alone gave one, and it was taken out. The owner: "we don't add the dollar cost if only Claude has it. we need to UNIFY the interface, not handle things differently based on which CLI we use."
+- **The library matches the rules.** On 27 November 2026 the owner asked for one system: "our permission system in lib/agent would be unified, and we convert it to whatever the CLIs speak". Of two ways to build it, the owner chose the one named B: each CLI is set to ask before everything, and the library answers each request from the rules. Turning the rules into each CLI's own settings was turned down. It covers "the whole model", the parts that Codex calls beta or experimental included, with the check against the real programs to catch a version that breaks them.
+- **Everything stays.** The owner, the same day: "B, and we still keep a yolo mode, correct ?" It is a mode that is asked for by its name.
+- **No rule means nothing.** The owner: "no rules in a restricte mode means it can't read it's folder."
+- **One-shot runs go over the chat interfaces.** The owner said yes on 27 November 2026 to dropping `codex exec`, the CLIs' own sandboxes and the flags that bypass them.
+- **A search of the web is allowed or denied, never asked.** The owner, 27 November 2026.
+- **Settings that a CLI reads from files only** go in a folder that the caller gives the agent, never in the real home of the user. The owner, 27 November 2026: "we can give and specify agents a 'folder' they can write stuff in (like a home)".
+- **The count covers the whole conversation**, for all three. The owner: "codex already does that, for the others we can just accumulate". The owner said yes to the caller giving, on a resume, the count it last got.
+- **Tokens written to a cache are counted**, under the name `stored`. The owner, 27 November 2026.
+- **The limits of a plan belong to the account.** The owner: "plan limit are a state of the account, not the conversation", and "Add it now for all three". They are read outside any conversation, and a conversation has no event for them.
+- **Tokens may be spent on checks against the real programs.** The owner said yes on 27 November 2026.
+- **Subscription logins first.** On 20 November 2026 the owner decided "subscription only", and on 22 November 2026 relaxed it: an API key is allowed, with a warning that it usually costs more. The reason is that a subscription is cheaper. In this crate, the errands and what a program needs around it are those of a subscription login. The crate has no key for an API key, and gives no warning.
+- **Sign-in through the library.** On 27 November 2026 the owner asked that the library "handle subscription login seamlessly and uniformly", "so we can switch account and re-log when necessary", and: "we want lib/agent to automate that process for us, and hide the annoying terminal procedure". The library carries the link and the code. The owner chose this after being told Anthropic's line, that developers "may not collect, store, or intermediate Claude.ai credentials or session tokens": the library never reads or keeps a login.
+- **Antigravity is kept.** The owner said "Keep it" on 27 November 2026, after being told what Google's FAQ says: "Wrapping `agy` inside third-party coding agents or applications, or automating account rotation, is not supported under consumer plans."
+- **An account changes only when the caller chooses.** The owner, 27 November 2026. The library never changes the account of a home by itself.
+- **One sign-in for each home.** The owner, 27 November 2026. A login is never copied.
+- **The crate is to be finished.** On 27 November 2026 the owner approved the plan for accounts with: "ok, we need to finalize lib/agent at some point, we can't continue to spend hours working on this". The plan was the three errands at both levels, with the three verbs of the command, a command of several verbs in the `clic` crate, the destinations where each CLI renews its login, and a fix for the keyring that homes share. What is agreed is built with the least work, with no new thread of research and no feature on top.
+- **A repository of its own, and no `test-support`.** On 5 December 2026 the owner wrote of the libraries: "I'm thinking about moving the libraries to their own individual repo, to make sure they are developped independently, with their initial spec." On 6 December 2026 the owner was asked whether to move this one, keeping the three tests that used `test-support` and dropping the test of the README, and answered: "yes, and no dependency on test-support". `test-support` is a crate of the repository that this crate came from. Three tests used it to tell whether a program that a test started still runs: what they need of it is now `tests/ticks/mod.rs`. The fourth typed the commands that the README shows, with the stand-in, and compared what they print: it is removed, and nothing takes its place.
+
+Not confirmed by the owner:
+
+- Antigravity's hooks of the working folder are documented as a limit and not stopped. This was decided without the owner, after the owner asked "wy do we care about hooks ?".
+- An answer that allows from now on is remembered only for an action that names what it acts on. Otherwise an empty command would have stood for every command.
+- Codex signs in with a code to type, not with a page that comes back to a port of this machine: a browser on another machine cannot come back to that port.
+- Each sign-in goes through the command that the CLI has for it. Codex's app server also has a request that starts a login, and the protocol has one to authenticate. They are not used.
+- Whether a home is signed in is read with the limits of its plan. Claude Code and Codex each have a command that says only whether a home is signed in, and Antigravity has none. They are not used.
+- Claude Code signs in with its own login and not with a token that lasts, as its setup-token command gives one: such a token cannot read the limits of a plan.
+- The rules of a description reach the library in the order of their names. The order of rules decides nothing.
+- No automatic change from a subscription login to an API key. This is a reading of the owner's decision, not the owner's words.
+
+## Not built
+
+- **Antigravity's login in its home folder on a machine that runs a keyring.** The owner approved a fix on 27 November 2026, with the plan for accounts. It is not built: the machine it was to be built on has a session bus and no service that keeps secrets, so a fix could not be tested. The limit is documented in its place, which the owner did not confirm. The login for the check against the real programs was made by hand that day, with `agy acp --login` started without the variable `DBUS_SESSION_BUS_ADDRESS` and with the home of the check as `HOME`.
+- **What a CLI does in its own screen, read through the hooks of the CLI.** It was planned in November 2026 as the part of the screen mode that was left to do. The owner has not approved it, and the crate sees nothing of a screen.
+
+## Open
+
+- **Whether a sign-in through the library succeeds with each real program.** On 27 November 2026 none had been run to its end. One sign-in for each CLI, done by the owner, would settle it.
+- **Whether `claude auth login` needs a terminal.** Its documents contradict each other. The library starts it without one.
+- **The names of tool calls.** Since 27 November 2026 their shape waits for the owner's approval. Today a tool call holds the name and the input that its CLI gives, and only a request for a permission names its action in shared terms.
