@@ -81,13 +81,13 @@ How each CLI is set to ask before everything:
 
 ## The command
 
-`agent run` does a run from the description that follows it as a chain, which the `clic` crate reads: TOML files and operations on single keys, applied in order. `agent terminal` opens the CLI's own screen for the same description. `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder of that run, with its program.
+`agent` is built on `clic` v1 and reads its description from TOML or JSON config files (`-c` / `--config`), `AGENT_*` environment variables, and CLI flags or bare `key=value` overrides, applied in order. `agent run` does a run, `agent terminal` opens the CLI's own screen, and `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder. Built-in `--help`, `--version`, `--print-config`, `--print-default-config`, `--unset` and `--completions` work across all subcommands.
 
 ```text
-agent run agent.toml
-agent run agent.toml prompt="Which planet is the largest?" conversation.model=haiku
-agent terminal agent.toml conversation.resume=0b0d
-agent sign-in agent.toml home=agents/reviewer
+agent run -c agent.toml
+agent run -c agent.toml prompt="Which planet is the largest?" conversation.model=haiku
+agent terminal -c agent.toml --conversation.resume=0b0d
+agent sign-in -c agent.toml home=agents/reviewer
 ```
 
 The description holds what the library is given, under the same names:
@@ -127,7 +127,7 @@ In a chat, it reads what to ask of the agent on its input, one line of JSON for 
 
 A line that is not a request is said on the standard error, and the chat goes on. A one-shot run reads nothing.
 
-The command ends with the status of the program, with 128 plus the number of the signal that ended the program, as in a shell, and with 125 when it cannot run what it is given. What the program writes on its standard error comes out on that of the command.
+The command ends with the status of the program (on Unix, 128 plus the signal number when terminated by a signal), with 2 on CLI usage errors, with 1 on config/validation errors or failed errands, and with 125 when it cannot start the program or write events. What the program writes on its standard error comes out on that of the command.
 
 An errand prints what came of it as one line of JSON: `"signed-in"`, `"signed-out"`, or the limits of the plan, as `{"limits":[{"covers":"Fable","window_minutes":10080,"used":0.73,"resets_at":1796191200}]}`. A limit that covers the whole plan covers `null`, and a window that has not started resets at `null`. A sign-in prints first where to sign in, as `{"link":{"url":"…","code":"75HG-QYFPV"}}`, with the code to type on the page, or `null` when the page gives one: the command then reads that code on its input. An errand that failed says why on the standard error, and the command ends with 1.
 
@@ -168,7 +168,7 @@ Sandboxes, or anything of a project that uses it. It is given a choice of CLI an
 
 ## Requirements
 
-Linux 5.3 or later for a run, which watches the program through a file descriptor of its process, and `/bin/sh`, which ends the program when its caller is gone. To use it, the CLI of the agent, signed in.
+The sans-I/O protocol layer (`Session`, `Errand`, `Permissions`) is pure portable Rust and compiles on any platform (with `--no-default-features`). The process runner (`run` feature, on by default) supports Linux 5.3+ (`pidfd_open` + `/bin/sh` guard), macOS and BSDs (`kqueue` + `/bin/sh` guard), and Windows (Job Objects). To run a real agent, its CLI must be installed and signed in.
 
 ## Examples
 
@@ -207,12 +207,12 @@ decision = "allow"
 Here an operation gives the prompt. Without one, the command reads the requests of a chat on its input, one line of JSON each, and the chat ends with that input. Each count of tokens covers the conversation so far.
 
 ```console
-$ agent run agent.toml prompt="Which planet is the largest?"
+$ agent run -c agent.toml prompt="Which planet is the largest?"
 {"conversation":"0b0d"}
 {"text":"Jupiter."}
 {"usage":{"input":12,"cached":0,"stored":0,"output":3}}
 {"ended":"done"}
-$ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And the smallest?"}' | agent run agent.toml
+$ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And the smallest?"}' | agent run -c agent.toml
 {"conversation":"0b0d"}
 {"text":"Jupiter."}
 {"usage":{"input":12,"cached":0,"stored":0,"output":3}}
@@ -232,10 +232,10 @@ In a chat, what the rules ask for is printed as a request, with the action in th
 The same file signs in the home folder of the run, here that of the command, and reads its account. The command prints the link, then reads the code that its page gives, which is typed here too. The account holds the limits of the plan, here one of five hours and one of a week:
 
 ```console
-$ echo 'a1b2#c3d4' | agent sign-in agent.toml
+$ echo 'a1b2#c3d4' | agent sign-in -c agent.toml
 {"link":{"url":"https://claude.ai/oauth/authorize?code=true","code":null}}
 "signed-in"
-$ agent account agent.toml
+$ agent account -c agent.toml
 {"limits":[{"covers":null,"window_minutes":300,"used":0.4,"resets_at":1795860000},{"covers":null,"window_minutes":10080,"used":0.5,"resets_at":1796191200}]}
 ```
 
