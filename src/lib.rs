@@ -1,13 +1,20 @@
-#![doc = include_str!("../README.md")]
+#![cfg_attr(feature = "run", doc = include_str!("../README.md"))]
+#![cfg_attr(
+    not(feature = "run"),
+    doc = "Speak to the CLI of a coding agent through one interface."
+)]
 
 mod account;
 mod antigravity;
 mod claude;
 mod codex;
 mod json;
-#[cfg(feature = "serde")]
+#[cfg(feature = "run")]
+mod os;
+#[cfg(all(feature = "run", feature = "serde"))]
 mod read;
 mod rules;
+#[cfg(feature = "run")]
 mod run;
 
 use std::collections::HashMap;
@@ -19,6 +26,7 @@ use serde_json::Value;
 
 pub use crate::account::{Errand, Link, Operation, Outcome};
 pub use crate::rules::{Action, Covers, Permissions, Rule, Ruling};
+#[cfg(feature = "run")]
 pub use crate::run::{Doing, Request, Run, Running, Speaker};
 
 /// Errors returned by the library.

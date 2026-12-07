@@ -7,6 +7,7 @@
 use std::env;
 use std::error::Error;
 use std::io::{self, BufRead, Write};
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::process::{ExitCode, ExitStatus};
 use std::thread;
@@ -102,8 +103,9 @@ fn failed(run: &Run, error: AgentError) -> String {
 /// The status to end with, which says how the program ended.
 fn status(ended: ExitStatus) -> u8 {
     let exited = ended.code().map(clic::exited);
-    let signaled = || ended.signal().map(clic::signaled);
-    exited.or_else(signaled).unwrap_or(clic::FAILED)
+    #[cfg(unix)]
+    let exited = exited.or_else(|| ended.signal().map(clic::signaled));
+    exited.unwrap_or(clic::FAILED)
 }
 
 /// Reads the requests of a chat on the input of the command, one on each

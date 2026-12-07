@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::path::Path;
-
+use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 use agent::{Action, Cli, Conversation, Decision, End, Event, Operation, Outcome, Request, Run};
@@ -211,4 +211,37 @@ fn an_errand_ends_with_its_program_and_leaves_nothing_behind() {
     assert!(matches!(outcome, Outcome::Limits(limits) if limits.len() == 2));
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(!ticks::go_on(&ticks));
+}
+
+/// Non-blocking and timed polling report empty/timeout while the program is
+/// idle, deliver events once available, and report disconnected once over.
+#[test]
+fn polling_events_without_blocking_reports_idle_then_events_then_end() {
+    let (speaker, mut running) = run(None, "chat").start().unwrap();
+    // Wait for the initial conversation id.
+    let first = running.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(first, Event::Conversation("0b0d".into()));
+    // Idle chat: no event waiting yet.
+    assert_eq!(running.try_next(), Err(TryRecvError::Empty));
+    assert_eq!(
+        running.recv_timeout(Duration::from_millis(30)),
+        Err(RecvTimeoutError::Timeout)
+    );
+    speaker.ask(Request::Message("hello".into()));
+    let text = running.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(text, Event::Text("heard hello of 5".into()));
+    drop(speaker);
+    // Drain remaining events until disconnected.
+    let mut saw_ended = false;
+    loop {
+        match running.recv_timeout(Duration::from_secs(5)) {
+            Ok(Event::Ended(End::Done)) => saw_ended = true,
+            Ok(_) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => panic!("run did not end"),
+        }
+    }
+    assert!(saw_ended);
+    assert_eq!(running.try_next(), Err(TryRecvError::Disconnected));
+    assert!(running.ended().unwrap().success());
 }
