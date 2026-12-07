@@ -31,7 +31,7 @@ A run:
 
 - Start the program of a CLI that a description names, with the arguments of its conversation and the environment that keeps it from updating itself, once the files of its home folder are written. The folder, the home folder and the rest of the environment are those of the caller, unless the description names others. A home folder that it names is where the program keeps everything: the variables that would put its login elsewhere are taken away.
 - Pass on what the library has no word for: arguments of the CLI's own, which follow the ones of the library.
-- Give the program one prompt, or all that the caller of a chat asks for, in the order it was asked: a message, the answer to a request for a permission, an interrupt.
+- Give the program one prompt, or all that the caller of a chat asks for, in the order it was asked: a plain-text or multimodal message, the answer to a request for a permission, a reply to a question, a mid-chat model or effort switch, an interrupt.
 - Give the caller the events of the program in the order they came, then how the program ended.
 - Or open the CLI's own screen in the terminal of the caller, and wait for the person to leave it.
 - Wait on neither side: a program that writes before it reads, or that never reads, holds nothing up.
@@ -184,22 +184,24 @@ The sans-I/O protocol layer (`Session`, `Errand`, `Permissions`) is pure portabl
 
 ## Examples
 
-No test runs the files and the commands of the first example. What it shows is what a stand-in for `claude` answers, which needs no login: `tests/stand-in/claude`. The real program prints a few more lines. The same in code is folded below it. That code starts the real `claude`, so the tests build it and do not run it. The second example is code alone, which `cargo test` runs.
+No test runs the files and shell commands of the first two examples; their Rust equivalents folded below each one are compiled (not run) by `cargo test`, since they start real CLIs. The third example is pure sans-I/O Rust code, which `cargo test` runs directly.
 
-### Run one prompt, or chat
+### 1. Run one prompt, or an interactive chat
 
-One file serves both: the run is one-shot when it has a prompt, and a chat when it has none. Its rules say what the agent may do without asking.
+One TOML file serves both: adding `prompt=...` runs one-shot; omitting it runs an interactive JSONL chat. Overrides can be passed as `--flag` or bare `key=value`, or via `AGENT_*` environment variables.
 
 ```toml
 # agent.toml
 cli = "claude-code"
 
 [conversation]
-instructions = "Answer in one word."
+instructions = "Answer concisely."
+# Deliver incremental deltas as they arrive AND complete blocks once finished
+# (`blocks` is the default; `deltas` emits chunks only).
+stream = "both"
 
-# The agent may read the files of its folder, but for those of `secrets`,
-# and run `cargo test` with any arguments. What no rule covers is asked in a
-# chat, and denied in a one-shot run.
+# Permission rules: allow reading the workspace except `secrets/`, allow
+# running `cargo test`, and ask before everything else (denied in one-shot).
 [conversation.permissions.rules.folder]
 kind = "read"
 path = "."
@@ -216,48 +218,57 @@ command = "cargo test"
 decision = "allow"
 ```
 
-Here an operation gives the prompt. Without one, the command reads the requests of a chat on its input, one line of JSON each, and the chat ends with that input. Each count of tokens covers the conversation so far.
+One-shot run with streaming deltas, unified tool actions/diffs, context window usage, and token counts:
 
 ```console
-$ agent run -c agent.toml prompt="Which planet is the largest?"
+$ agent run -c agent.toml prompt="Fix the typo in lib.rs" conversation.model=haiku
 {"conversation":"0b0d"}
-{"text":"Jupiter."}
-{"usage":{"input":12,"cached":0,"stored":0,"output":3}}
-{"ended":"done"}
-$ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And the smallest?"}' | agent run -c agent.toml
-{"conversation":"0b0d"}
-{"text":"Jupiter."}
-{"usage":{"input":12,"cached":0,"stored":0,"output":3}}
-{"ended":"done"}
-{"text":"Mercury."}
-{"usage":{"input":24,"cached":0,"stored":0,"output":6}}
+{"tool-call":{"id":"t1","action":{"write":["lib.rs"]},"name":"Edit","input":{"file_path":"lib.rs","old_string":"teh","new_string":"the"},"diffs":[{"path":"lib.rs","old":"teh","new":"the"}]}}
+{"tool-result":{"id":"t1","output":"ok","failed":false}}
+{"text-delta":"Fixed"}
+{"text-delta":"."}
+{"text":"Fixed."}
+{"usage":{"input":1240,"cached":900,"stored":0,"output":18}}
+{"context":{"used":1240,"size":200000}}
 {"ended":"done"}
 ```
 
-In a chat, what the rules ask for is printed as a request, with the action in the same terms for every CLI, and the command waits. The line that answers it carries the id of the request. Here the first line is printed by the command and the second is typed:
+Interactive JSONL chat: send plain-text or multimodal messages, switch model/effort mid-chat, answer permissions, reply to agent questions, or interrupt a turn. Ending stdin finishes any in-flight turns cleanly:
+
+```console
+$ agent run -c agent.toml
+{"message":"Review this screenshot and clean build/"}
+{"send":{"content":[{"text":"What is shown here?"},{"image":{"data":"iVBORw0KGgo…","media_type":"image/png"}}]}}
+{"set-model":"opus"}
+{"set-effort":"high"}
+```
+
+When the agent asks for permission or asks a structured question, `agent` prints the event and waits for a matching reply carrying the same `id`:
 
 ```text
+# Printed by `agent`:
 {"permission":{"id":"p1","action":{"command":"rm -r build"},"tool":"Bash","input":{"command":"rm -r build"}}}
+# Written to stdin:
 {"answer":{"request":"p1","decision":"deny"}}
-```
 
-The same file signs in the home folder of the run, here that of the command, and reads its account. The command prints the link, then reads the code that its page gives, which is typed here too. The account holds the limits of the plan, here one of five hours and one of a week:
+# Printed by `agent`:
+{"question":{"id":"q1","questions":[{"id":"target","header":"Target","prompt":"Which OS?","options":[{"label":"Linux"},{"label":"macOS"}],"multi_select":false,"secret":false}]}}
+# Written to stdin (omit `answers` or pass `null` to decline):
+{"reply":{"request":"q1","answers":{"target":["Linux"]}}}
 
-```console
-$ echo 'a1b2#c3d4' | agent sign-in -c agent.toml
-{"link":{"url":"https://claude.ai/oauth/authorize?code=true","code":null}}
-"signed-in"
-$ agent account -c agent.toml
-{"limits":[{"covers":null,"window_minutes":300,"used":0.4,"resets_at":1795860000},{"covers":null,"window_minutes":10080,"used":0.5,"resets_at":1796191200}]}
+# Stop a running turn:
+"interrupt"
 ```
 
 <details>
 <summary>The same in code</summary>
 
 ```rust,no_run
+use std::collections::BTreeMap;
+
 use agent::{
-    Cli, Conversation, Covers, Decision, Error, Event, Operation, Outcome, Permissions, Request,
-    Rule, Ruling, Run,
+    Cli, Content, Conversation, Covers, Decision, Error, Event, Message, Permissions, Request,
+    Rule, Ruling, Run, Stream,
 };
 
 fn main() -> Result<(), Error> {
@@ -269,97 +280,260 @@ fn main() -> Result<(), Error> {
     ];
     let chat = Run {
         conversation: Conversation {
-            instructions: Some("Answer in one word.".into()),
+            instructions: Some("Answer concisely.".into()),
+            stream: Stream::Both, // incremental deltas + complete blocks
             permissions: Permissions::Restricted { rules, search: false },
             ..Conversation::default()
         },
         ..Run::new(Cli::ClaudeCode)
     };
 
-    // With a prompt, the run is one-shot.
+    // One-shot run: setting `prompt` closes stdin automatically when the turn ends.
     let one_shot = Run {
-        prompt: Some("Which planet is the largest?".into()),
+        prompt: Some("Fix the typo in lib.rs".into()),
         ..chat.clone()
     };
     let (_speaker, mut running) = one_shot.start()?;
     for event in &mut running {
-        if let Event::Text(text) = event {
-            println!("{text}");
-        }
-    }
-    assert!(running.ended()?.success());
-
-    // Without one, it is a chat: the speaker asks for each turn.
-    let (speaker, mut running) = chat.start()?;
-    speaker.ask(Request::Message("Which planet is the largest?".into()));
-    speaker.ask(Request::Message("And the smallest?".into()));
-    let mut speaker = Some(speaker);
-    let mut turns = 0;
-    for event in &mut running {
         match event {
-            // The caller decides what the rules ask for.
-            Event::Permission { id, .. } => {
-                if let Some(speaker) = &speaker {
-                    let decision = Decision::Deny;
-                    speaker.ask(Request::Answer { request: id, decision });
-                }
-            }
-            Event::Text(text) => println!("{text}"),
-            // Letting go of the speaker ends the chat, here once both turns
-            // are over.
-            Event::Ended(_) => {
-                turns += 1;
-                if turns == 2 {
-                    speaker = None;
-                }
-            }
+            Event::TextDelta(chunk) => print!("{chunk}"),
+            Event::ToolCall { action, diffs, .. } => eprintln!("{action:?} ({} diffs)", diffs.len()),
+            Event::Context(ctx) => eprintln!("context: {}/{}", ctx.used, ctx.size),
+            Event::Plan(plan) => eprintln!("plan: {} steps", plan.steps.len()),
             _ => {}
         }
     }
     assert!(running.ended()?.success());
 
-    // An errand on the account of the home folder of the run: a sign-in
-    // gives the link, and takes back the code that its page gives.
-    let signing_in = chat.errand(Operation::SignIn)?;
-    if let Some(link) = signing_in.link() {
-        println!("Open {}", link.url);
-        signing_in.code("a1b2#c3d4");
-    }
-    assert_eq!(signing_in.ended()?, Outcome::SignedIn);
-    if let Outcome::Limits(limits) = chat.errand(Operation::Read)?.ended()? {
-        for limit in limits {
-            println!("{:.0}% used of a window of {:?} minutes", limit.used * 100.0, limit.window_minutes);
+    // Interactive chat: multimodal messages, mid-chat switches, permissions, and questions.
+    let (speaker, mut running) = chat.start()?;
+    speaker.ask(Request::SetModel("opus".into()));
+    speaker.ask(Request::SetEffort("high".into()));
+    speaker.ask(Request::Send(Message {
+        content: vec![
+            Content::Text("What is shown here?".into()),
+            Content::image_bytes(b"\x89PNG\r\n\x1a\n", "image/png"),
+        ],
+    }));
+    let mut speaker = Some(speaker);
+    for event in &mut running {
+        match event {
+            Event::Permission { id, .. } => {
+                if let Some(s) = &speaker {
+                    s.ask(Request::Answer { request: id, decision: Decision::Deny });
+                }
+            }
+            Event::Question { id, questions } => {
+                if let Some(s) = &speaker {
+                    let answers = questions
+                        .into_iter()
+                        .map(|q| (q.id, vec!["Linux".into()]))
+                        .collect::<BTreeMap<_, _>>();
+                    s.ask(Request::Reply { request: id, answers: Some(answers) });
+                }
+            }
+            Event::Text(text) => println!("{text}"),
+            // Dropping the speaker finishes active turns and exits cleanly.
+            Event::Ended(_) => speaker = None,
+            _ => {}
         }
     }
+    assert!(running.ended()?.success());
     Ok(())
 }
 ```
 
 </details>
 
-### Translate for a program that the caller runs
+### 2. MCP servers, structured output, forking, status, models, sessions, and accounts
 
-A caller that starts the program itself uses a session to translate: the session gives the arguments and the bytes to write, and turns what the program writes into events. This starts no CLI: what a program would write is given as text. It also shows what a CLI needs around its program.
+Attach `stdio` or `http` MCP servers, constrain output with a JSON Schema, fork conversations, and manage CLIs, models, saved sessions, and accounts uniformly across `claude-code`, `codex`, and `antigravity`:
+
+```toml
+# structured.toml
+cli = "codex"
+home = "agents/reviewer" # isolated home folder (also isolates Antigravity from desktop keyring)
+
+[conversation]
+model = "gpt-6.2-sol"
+effort = "medium"
+
+# Attach local (stdio) and remote (http) MCP servers.
+[conversation.mcp_servers.docs]
+transport = "stdio"
+command = "npx"
+args = ["-y", "@example/docs-mcp"]
+env = { DOCS_MODE = "readonly" }
+
+[conversation.mcp_servers.tracker]
+transport = "http"
+url = "https://tracker.example.com/mcp"
+headers = { Authorization = "Bearer token" }
+
+# Constrain the final answer with a JSON Schema.
+[conversation.output_schema]
+type = "object"
+required = ["approved", "summary"]
+
+[conversation.output_schema.properties.approved]
+type = "boolean"
+
+[conversation.output_schema.properties.summary]
+type = "string"
+```
+
+```console
+# Check binary installation, version, and auth mode (warns if an API key overrides subscription):
+$ agent status cli=claude-code
+{"cli":"claude-code","program":"claude","installed":true,"version":"2.1.337 (Claude Code)","auth":"subscription"}
+
+# Discover available models and supported reasoning effort levels:
+$ agent models cli=codex
+[{"id":"gpt-6.2-sol","name":"GPT-6.2-Sol","description":"…","efforts":["low","medium","high","xhigh","max"],"default_effort":"medium","is_default":true}]
+
+# Run with MCP servers + structured output, then fork the resulting session:
+$ agent run -c structured.toml prompt="Review src/lib.rs"
+{"conversation":"019a…"}
+{"text":"{\"approved\":true,\"summary\":\"Looks good.\"}"}
+{"ended":"done"}
+$ agent run -c structured.toml conversation.resume=019a… conversation.fork=true prompt="Check security too"
+
+# Open the CLI's own interactive terminal UI on a resumed or forked session:
+$ agent terminal -c structured.toml --conversation.resume=019a…
+
+# Manage saved sessions uniformly (list, read normalized turns, inspect disk files, fork, delete):
+$ agent sessions list -c structured.toml
+[{"id":"019a…","title":"Review src/lib.rs","cwd":"/work","created_at":1796119200,"updated_at":1796119210,"size_bytes":4096}]
+$ agent sessions read -c structured.toml id=019a…
+{"info":{"id":"019a…",…},"turns":[{"user":{"content":[{"text":"Review src/lib.rs"}]},"events":[…]}]}
+$ agent sessions files -c structured.toml id=019a…
+{"id":"019a…","paths":["agents/reviewer/.codex/sessions/2026/12/06/rollout-…-019a….jsonl"],"size_bytes":4096}
+$ agent sessions fork -c structured.toml id=019a…
+{"id":"019b…"}
+$ agent sessions delete -c structured.toml id=019a…
+{"id":"019a…","paths":[…],"size_bytes":4096}
+
+# Account sign-in, quota check, and sign-out for the home folder:
+$ echo 'a1b2#c3d4' | agent sign-in -c structured.toml
+{"link":{"url":"https://…","code":null}}
+"signed-in"
+$ agent account -c structured.toml
+{"limits":[{"covers":null,"window_minutes":10080,"used":0.12,"resets_at":1797029510}]}
+$ agent sign-out -c structured.toml
+"signed-out"
+
+# Inspect merged configuration with provenance or generate shell completions (built into `clic` v1):
+$ agent run -c structured.toml --print-config
+$ agent --completions zsh
+```
+
+<details>
+<summary>The same in code</summary>
+
+```rust,no_run
+use std::collections::BTreeMap;
+
+use agent::{Cli, Conversation, Error, McpServer, Operation, Outcome, Run};
+use serde_json::json;
+
+fn main() -> Result<(), Error> {
+    let mut mcp_servers = BTreeMap::new();
+    mcp_servers.insert(
+        "docs".into(),
+        McpServer::Stdio {
+            command: "npx".into(),
+            args: vec!["-y".into(), "@example/docs-mcp".into()],
+            env: BTreeMap::from([("DOCS_MODE".into(), "readonly".into())]),
+        },
+    );
+    mcp_servers.insert(
+        "tracker".into(),
+        McpServer::Http {
+            url: "https://tracker.example.com/mcp".into(),
+            headers: BTreeMap::from([("Authorization".into(), "Bearer token".into())]),
+        },
+    );
+
+    let run = Run {
+        home: Some("agents/reviewer".into()),
+        conversation: Conversation {
+            model: Some("gpt-6.2-sol".into()),
+            effort: Some("medium".into()),
+            mcp_servers,
+            output_schema: Some(json!({
+                "type": "object",
+                "required": ["approved", "summary"],
+                "properties": {
+                    "approved": {"type": "boolean"},
+                    "summary": {"type": "string"}
+                }
+            })),
+            ..Conversation::default()
+        },
+        ..Run::new(Cli::Codex)
+    };
+
+    // Offline installation, version, and auth-mode check.
+    let status = run.status();
+    println!("installed={} version={:?} auth={:?}", status.installed, status.version, status.auth);
+
+    // Query available models and effort levels.
+    for model in run.models()? {
+        println!("{} ({:?})", model.id, model.efforts);
+    }
+
+    // List, read, inspect files, fork, and delete saved sessions.
+    for session in run.sessions()? {
+        let files = run.session_files(&session.id)?;
+        let transcript = run.session_read(&session.id)?;
+        println!("{} ({} turns, {} bytes)", session.id, transcript.turns.len(), files.size_bytes);
+    }
+    let forked_id = run.session_fork("019a")?;
+    let _removed = run.session_delete(&forked_id)?;
+
+    // Account errands: sign-in, read plan limits, sign-out.
+    let signing_in = run.errand(Operation::SignIn)?;
+    if let Some(link) = signing_in.link() {
+        println!("Open {}", link.url);
+        if link.code.is_none() {
+            signing_in.code("a1b2#c3d4");
+        }
+    }
+    assert_eq!(signing_in.ended()?, Outcome::SignedIn);
+    if let Outcome::Limits(limits) = run.errand(Operation::Read)?.ended()? {
+        for limit in limits {
+            println!("{:.0}% used", limit.used * 100.0);
+        }
+    }
+    assert_eq!(run.errand(Operation::SignOut)?.ended()?, Outcome::SignedOut);
+    Ok(())
+}
+```
+
+</details>
+
+### 3. Translate for a program that the caller runs (sans-I/O)
+
+A caller that supervises processes itself (or compiles with `--no-default-features`) uses `Session`, `Models`, and `Cli::needs` directly: zero processes started, zero OS dependencies.
 
 ```rust
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use agent::{
-    Action, Cli, Conversation, Covers, Decision, End, Event, Mode, Permissions, Rule, Ruling,
-    Session,
+    Action, Cli, Content, Context, Conversation, Covers, Decision, End, Event, Message, Mode,
+    Models, Permissions, Plan, Rule, Ruling, Session, StepStatus, Stream,
 };
 
 fn main() {
-    // The agent may run `cargo test`, and the rest is asked.
+    // Rules: allow `cargo test`, ask before everything else.
     let tests = Rule {
         covers: Covers::Command(Some(vec!["cargo".into(), "test".into()])),
         decision: Ruling::Allow,
     };
     let conversation = Conversation {
-        resume: None,
         instructions: Some("Answer in one word.".into()),
-        model: None,
-        effort: None,
+        stream: Stream::Both, // deliver both live deltas and complete blocks
         permissions: Permissions::Restricted {
             rules: vec![tests],
             search: false,
@@ -368,117 +542,82 @@ fn main() {
     };
     let folder = Path::new("/work");
 
-    // One prompt for Claude Code. The caller starts `claude` with these
-    // arguments, in the folder of the conversation: they set it to ask the
-    // session before any tool.
+    // 1. One-shot Claude Code session with streaming deltas, tool diffs, and context occupancy.
     let mut session = Session::new(Cli::ClaudeCode, Mode::OneShot, &conversation, folder);
-    assert_eq!(
-        session.arguments(),
-        [
-            "--print",
-            "--output-format=stream-json",
-            "--verbose",
-            "--input-format=stream-json",
-            r#"--settings={"permissions":{"ask":["*"]}}"#,
-            "--setting-sources=user",
-            "--permission-mode=default",
-            "--permission-prompt-tool=stdio",
-            "--append-system-prompt=Answer in one word.",
-        ]
-    );
-    // It writes the prompt to the program's input, as a message.
-    let prompt = "Which planet is the largest?";
-    let message = String::from_utf8(session.message(prompt)).unwrap();
-    assert!(message.contains(prompt));
-    // Then it passes on what the program writes, cut wherever it comes.
+    assert!(session.arguments().iter().any(|a| a == "--include-partial-messages"));
+    let message = String::from_utf8(session.message("Fix a.rs")).unwrap();
+    assert!(message.contains("Fix a.rs"));
     let written = concat!(
-        r#"{"type":"system","subtype":"init","session_id":"0b0d"}"#,
-        "\n",
-        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Jupiter."}]}}"#,
-        "\n",
-        r#"{"type":"result","subtype":"success","usage":{"input_tokens":12,"output_tokens":3}}"#,
-        "\n",
+        r#"{"type":"system","subtype":"init","session_id":"0b0d","model":"haiku"}"#, "\n",
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Done."}}}"#, "\n",
+        r#"{"type":"assistant","message":{"model":"haiku","content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":"a.rs","old_string":"a","new_string":"b"}},{"type":"text","text":"Done."}]}}"#, "\n",
+        r#"{"type":"result","subtype":"success","usage":{"input_tokens":12,"output_tokens":3,"iterations":[{"input_tokens":12}]},"modelUsage":{"haiku":{"contextWindow":200000}}}"#, "\n",
     );
-    let (start, end) = written.as_bytes().split_at(100);
+    let (start, end) = written.as_bytes().split_at(120);
     let mut events = session.read(start).events;
     events.extend(session.read(end).events);
     assert_eq!(events[0], Event::Conversation("0b0d".into()));
-    assert_eq!(events[1], Event::Text("Jupiter.".into()));
-    assert!(matches!(&events[2], Event::Usage(usage) if usage.input == 12 && usage.output == 3));
-    assert_eq!(events[3], Event::Ended(End::Done));
-    // The turn is over: the caller closes the program's input, and the
-    // program ends.
+    assert_eq!(events[1], Event::TextDelta("Done.".into()));
+    assert!(matches!(&events[2], Event::ToolCall { action: Action::Write(_), diffs, .. } if diffs.len() == 1));
+    assert_eq!(events[3], Event::Text("Done.".into()));
+    assert!(matches!(&events[4], Event::Usage(u) if u.input == 12 && u.output == 3));
+    assert_eq!(events[5], Event::Context(Context { used: 12, size: 200_000 }));
+    assert_eq!(events[6], Event::Ended(End::Done));
     assert!(session.done_writing());
 
-    // A chat with Codex, which has no place for instructions in its
-    // arguments.
-    let conversation = Conversation {
-        instructions: None,
-        ..conversation
-    };
+    // 2. Interactive Codex chat: queued multimodal message, mid-chat switch, permissions, plans, and questions.
     let mut session = Session::new(Cli::Codex, Mode::Chat, &conversation, folder);
     assert_eq!(session.arguments(), ["app-server"]);
-    // Once `codex` has started, the caller writes the opening, which asks
-    // Codex for a thread.
-    let opening = String::from_utf8(session.opening()).unwrap();
-    assert!(opening.contains(r#""method":"thread/start""#));
-    // Codex takes no message before the thread is open: the session holds
-    // this one, and gives it when Codex says the thread is open.
-    assert!(session.message("Test, then remove the build folder.").is_empty());
+    assert!(String::from_utf8(session.opening()).unwrap().contains(r#""method":"thread/start""#));
+    assert!(session.set_model("gpt-6.2-sol").is_empty());
+    assert!(session.set_effort("high").is_empty());
+    // Messages sent before the thread opens are queued automatically.
+    let multimodal = Message {
+        content: vec![
+            Content::Text("Inspect this.".into()),
+            Content::image_bytes(b"PNG", "image/png"),
+        ],
+    };
+    assert!(session.send(&multimodal).is_empty());
     let reading = session.read(b"{\"id\":1,\"result\":{\"thread\":{\"id\":\"7f3a\"}}}\n");
     assert_eq!(reading.events, [Event::Conversation("7f3a".into())]);
-    let reply = String::from_utf8(reading.reply).unwrap();
-    assert!(reply.contains(r#""method":"turn/start""#));
-    // Codex asks before each command, in a shell of its own. What the rules
-    // allow is answered at once, and the caller is not asked.
-    let request = |id: u64, line: &str| {
-        let params = format!(r#"{{"command":"/bin/bash -lc '{line}'"}}"#);
-        let method = r#""method":"item/commandExecution/requestApproval""#;
-        format!("{{\"id\":{id},{method},\"params\":{params}}}\n")
-    };
-    let reading = session.read(request(2, "cargo test").as_bytes());
-    assert_eq!(reading.events, []);
-    assert_eq!(reading.reply, b"{\"id\":2,\"result\":{\"decision\":\"accept\"}}\n");
-    // The rest is asked, with its action in the terms of every CLI, and the
-    // caller decides.
-    let reading = session.read(request(3, "rm -r build").as_bytes());
-    let Event::Permission { id, action, tool, .. } = &reading.events[0] else {
-        panic!("the agent asks");
+    let turn = String::from_utf8(reading.reply).unwrap();
+    assert!(turn.contains(r#""method":"turn/start""#) && turn.contains("data:image/png;base64,UE5H"));
+
+    // Plan update, auto-allowed command, asked command, and user question.
+    let plan_line = "{\"method\":\"turn/plan/updated\",\"params\":{\"plan\":[{\"step\":\"Test\",\"status\":\"inProgress\"}]}}\n";
+    assert!(matches!(
+        &session.read(plan_line.as_bytes()).events[0],
+        Event::Plan(Plan { steps, .. }) if steps[0].status == StepStatus::InProgress
+    ));
+    let allow_req = "{\"id\":2,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"command\":\"/bin/bash -lc 'cargo test'\"}}\n";
+    assert_eq!(session.read(allow_req.as_bytes()).reply, b"{\"id\":2,\"result\":{\"decision\":\"accept\"}}\n");
+    let ask_req = "{\"id\":3,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"command\":\"/bin/bash -lc 'rm -r build'\"}}\n";
+    let Event::Permission { id, action, .. } = &session.read(ask_req.as_bytes()).events[0] else {
+        panic!("expected permission");
     };
     assert_eq!(*action, Action::Command("rm -r build".into()));
-    assert_eq!(tool, "commandExecution");
-    let answer = session.answer(id, Decision::Deny);
-    assert_eq!(answer, b"{\"id\":3,\"result\":{\"decision\":\"decline\"}}\n");
-    // The turn ends, and the caller may send the next message.
-    let end = "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"status\":\"completed\"}}}\n";
-    assert_eq!(session.read(end.as_bytes()).events, [Event::Ended(End::Done)]);
+    assert_eq!(session.answer(id, Decision::Deny), b"{\"id\":3,\"result\":{\"decision\":\"decline\"}}\n");
+    let q_req = "{\"id\":4,\"method\":\"item/tool/requestUserInput\",\"params\":{\"questions\":[{\"id\":\"k\",\"header\":\"H\",\"question\":\"Pick?\"}]}}\n";
+    let Event::Question { id: qid, .. } = &session.read(q_req.as_bytes()).events[0] else {
+        panic!("expected question");
+    };
+    let reply = session.reply(qid, Some(&BTreeMap::from([("k".into(), vec!["yes".into()])])));
+    assert!(String::from_utf8(reply).unwrap().contains(r#""answers":["yes"]"#));
 
-    // The CLI's own screen, which a person uses in a terminal, takes what
-    // a conversation is opened with as its arguments.
-    let screen = Cli::Codex.screen(&conversation).unwrap();
-    assert_eq!(screen, Vec::<String>::new());
-    let resumed = Conversation { resume: Some("7f3a".into()), ..conversation.clone() };
-    assert_eq!(Cli::Codex.screen(&resumed).unwrap(), ["resume", "7f3a"]);
+    // Terminal screen arguments (resume and fork).
+    let forked = Conversation { resume: Some("7f3a".into()), fork: true, ..conversation.clone() };
+    assert_eq!(Cli::Codex.screen(&forked).unwrap()[0], "fork");
 
-    // Antigravity reads that it is to ask before everything from files of
-    // its home folder, which the caller writes before it starts it.
-    let session = Session::new(Cli::Antigravity, Mode::Chat, &conversation, folder);
-    let files: Vec<_> = session.files().iter().map(|(path, _)| path.to_str().unwrap()).collect();
-    assert_eq!(files, [".gemini/antigravity-cli/settings.json", ".gemini/config/hooks.json"]);
+    // 3. Sans-I/O model catalog probe and complete CLI footprint (`Needs`).
+    let mut probe = Models::new(Cli::Antigravity);
+    probe.read(b"gemini-3.8-flash-low  Gemini 3.8 Flash (Low)\n");
+    assert_eq!(probe.outcome(true).unwrap()[0].id, "gemini-3.8-flash-low");
 
-    // What a program needs around it, to prepare before it starts.
-    let needs = Cli::ClaudeCode.needs();
-    // What a firewall or a proxy lets through.
-    assert_eq!(needs.destinations, [("api.anthropic.com", 443), ("platform.claude.com", 443)]);
-    // Where the login is, from the home folder of the user.
-    assert_eq!(needs.login, ".claude/.credentials.json");
-    // Where the conversations are kept, from that folder too: what a host
-    // has to have for one of them to be resumed there.
-    assert_eq!(needs.conversations, ".claude/projects");
-    // What the program's environment holds, for the program to stay the
-    // version that was started.
-    assert_eq!(needs.no_update, [("DISABLE_AUTOUPDATER", "1")]);
-    // What it must not hold, for the login to be the one of its home folder.
-    assert_eq!(needs.elsewhere, ["CLAUDE_CONFIG_DIR"]);
+    let needs = Cli::Antigravity.needs();
+    assert_eq!(needs.login, ".gemini/antigravity-cli/antigravity-oauth-token");
+    assert_eq!(needs.api_key_env, ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+    assert_eq!(needs.elsewhere, ["DBUS_SESSION_BUS_ADDRESS"]);
+    assert!(!needs.settings.is_empty() && !needs.state_paths.is_empty());
 }
 ```
