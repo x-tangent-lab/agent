@@ -165,6 +165,9 @@ fn nothing_is_asked_of_a_codex_thread_that_did_not_open() {
     let (events, replies) = read(&mut session, refusal);
     assert_eq!(events, [Event::Ended(End::Failed("no".to_owned()))]);
     assert_eq!(replies, Vec::<Value>::new());
+    assert!(!session.busy());
+    assert!(session.message("after").is_empty());
+    assert!(!session.busy());
 }
 
 /// An interrupt that waits for a turn is for that turn. When the turn does
@@ -304,7 +307,9 @@ fn an_antigravity_session_takes_messages_once_it_is_as_the_caller_asked() {
     let (events, replies) = read(&mut session, refusal);
     assert_eq!(events, [Event::Ended(End::Failed("no".to_owned()))]);
     assert_eq!(replies, Vec::<Value>::new());
+    assert!(!session.busy());
     assert!(session.message("second").is_empty());
+    assert!(!session.busy());
 }
 
 /// Antigravity sends what the agent writes and thinks in pieces, and marks

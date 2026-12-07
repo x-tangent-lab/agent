@@ -112,6 +112,7 @@ pub(crate) fn chat(conversation: &Conversation, agent: Agent) -> Box<dyn Chat + 
         resumed: conversation.resume.clone(),
         session: None,
         unsettled: 0,
+        broken: false,
         waiting: Vec::new(),
         running: 0,
         interrupt_waits: false,
@@ -185,6 +186,9 @@ struct Sessions {
     /// How many settings the program has not taken yet. A session takes
     /// messages once this is zero.
     unsettled: usize,
+    /// Whether opening or configuring the session failed: no message can
+    /// ever run.
+    broken: bool,
     /// The messages that wait for the session to take them.
     waiting: Vec<String>,
     /// How many messages were sent whose turn has not ended.
@@ -261,7 +265,9 @@ impl Sessions {
                 // The answer to a resumption may leave the id out.
                 let named = result["sessionId"].as_str().map(str::to_owned);
                 let Some(session) = named.or_else(|| self.resumed.clone()) else {
+                    self.broken = true;
                     self.waiting.clear();
+                    self.interrupt_waits = false;
                     let reason = "The program opened no session.".to_owned();
                     events.push(Event::Ended(End::Failed(reason)));
                     return;
@@ -297,6 +303,7 @@ impl Sessions {
                     // asked, takes no message: the count of what it has
                     // not taken stays above zero.
                     Sent::Initialize | Sent::Open | Sent::Setting => {
+                        self.broken = true;
                         self.waiting.clear();
                         self.interrupt_waits = false;
                     }
@@ -393,6 +400,9 @@ impl Chat for Sessions {
     }
 
     fn message(&mut self, text: &str) -> Vec<Value> {
+        if self.broken {
+            return Vec::new();
+        }
         self.waiting.push(text.to_owned());
         let mut messages = Vec::new();
         self.release(&mut messages);
