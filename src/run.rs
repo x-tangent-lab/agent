@@ -22,7 +22,7 @@ use crate::{
 
 /// A run of the program of a CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct Run {
     pub cli: Cli,
@@ -30,7 +30,6 @@ pub struct Run {
     /// the system looks for programs. `None` is the one that its makers
     /// install, by its name.
     #[cfg_attr(feature = "serde", serde(default))]
-    #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::read::program"))]
     pub program: Option<PathBuf>,
     /// Arguments of the CLI's own, for what the library has no word for.
     /// They follow the ones that the library gives.
@@ -43,14 +42,12 @@ pub struct Run {
     /// The folder the program starts in, which is where the conversation
     /// takes place. `None` is the folder of the caller.
     #[cfg_attr(feature = "serde", serde(default))]
-    #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::read::folder"))]
     pub cwd: Option<PathBuf>,
     /// The home folder of the program, which it gets as `HOME`, and where
     /// the run writes the files that set it to ask before everything. A CLI
     /// that needs such files needs one: they take the place of what was
     /// there. `None` is the home folder of the caller.
     #[cfg_attr(feature = "serde", serde(default))]
-    #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::read::folder"))]
     pub home: Option<PathBuf>,
     /// The one prompt of a one-shot run. `None` runs a chat: the program
     /// then takes what the caller asks for through a [`Speaker`].

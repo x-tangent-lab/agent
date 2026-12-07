@@ -1,6 +1,6 @@
 //! The `agent` command, run as a user runs it on a stand-in for the program
-//! of Claude Code: the lines of a chat, and the status the command ends
-//! with.
+//! of Claude Code: the lines of a chat, `clic` v1 config/override handling,
+//! and the status the command ends with.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -29,11 +29,11 @@ fn written(name: &str, text: &str) -> PathBuf {
     file
 }
 
-/// Runs the command on a file with nothing to read. Returns its status,
+/// Runs the command on a config file with nothing to read. Returns its status,
 /// and what it wrote on its standard error.
 fn run(file: &Path) -> (Option<i32>, String) {
     let command = Command::new(env!("CARGO_BIN_EXE_agent"))
-        .arg("run")
+        .args(["run", "-c"])
         .arg(file)
         .stdin(Stdio::null())
         .output()
@@ -48,7 +48,7 @@ fn run(file: &Path) -> (Option<i32>, String) {
 #[test]
 fn a_chat_reads_requests_and_prints_events_line_by_line_until_its_input_ends() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_agent"))
-        .arg("run")
+        .args(["run", "-c"])
         .arg(file("chat", None, "chat"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -95,10 +95,11 @@ fn a_chat_reads_requests_and_prints_events_line_by_line_until_its_input_ends() {
 }
 
 /// The command ends as its program ended: with its code, and with 128 plus
-/// the number of the signal that ended it. It ends with 125, and says why,
-/// when it cannot run what the file describes.
+/// the number of the signal that ended it. It ends with 125 when it cannot
+/// start the program, with 1 on config/validation errors, and with 2 on CLI
+/// usage errors.
 #[test]
-fn it_ends_as_its_program_ended_and_with_125_when_it_cannot_run_it() {
+fn it_ends_as_its_program_ended_and_reports_launch_config_and_usage_errors() {
     assert_eq!(
         run(&file("done", Some("go"), "none")),
         (Some(0), String::new())
@@ -118,8 +119,8 @@ fn it_ends_as_its_program_ended_and_with_125_when_it_cannot_run_it() {
     assert_eq!(status, Some(125));
     assert!(errors.starts_with("agent: /nowhere/codex: "), "{errors}");
 
-    // A key of the conversation that is written beside it, and a way to
-    // use a CLI that there is not.
+    // A key of the conversation written at the root, an unknown CLI, and
+    // invalid permissions exit with 1 (`clic::exit::ERROR`).
     for (name, wrong, said) in [
         (
             "key",
@@ -129,7 +130,7 @@ fn it_ends_as_its_program_ended_and_with_125_when_it_cannot_run_it() {
         (
             "cli",
             "cli = \"gemini\"\nprogram = \"gemini\"\n",
-            "unknown variant `gemini`",
+            "unknown cli `gemini`",
         ),
         (
             "permissions",
@@ -139,13 +140,18 @@ fn it_ends_as_its_program_ended_and_with_125_when_it_cannot_run_it() {
     ] {
         let file = written(name, wrong);
         let (status, errors) = run(&file);
-        assert_eq!(status, Some(125));
-        assert!(
-            errors.starts_with(&format!("agent: {}: ", file.display())),
-            "{errors}"
-        );
+        assert_eq!(status, Some(1), "{name}: {errors}");
+        assert!(errors.contains(&file.display().to_string()), "{errors}");
         assert!(errors.contains(said), "{errors}");
     }
+
+    // Unknown flag exits with 2 (`clic::exit::USAGE`).
+    let bad = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .args(["run", "--no-such-flag"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
 }
 
 /// A command that is killed leaves nothing behind: its program is ended,
@@ -156,7 +162,7 @@ fn a_command_that_is_killed_leaves_nothing_behind() {
     let _ = fs::remove_file(&ticks);
     let goes_on = format!("tick {}", ticks.display());
     let mut command = Command::new(env!("CARGO_BIN_EXE_agent"))
-        .arg("run")
+        .args(["run", "-c"])
         .arg(file("killed", Some("go"), &goes_on))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -170,23 +176,24 @@ fn a_command_that_is_killed_leaves_nothing_behind() {
 
 /// What the library has no word for passes through: arguments of the CLI's
 /// own follow the ones of the library, and the program gets the variables
-/// and the folder that the description names. The description is what a
-/// file and operations leave together, and each path starts where it is
-/// written: at the folder of the file, or where the command is typed.
+/// and the folder that the description names. Config files, flags, bare
+/// `key=value` overrides, and env vars layer cleanly, and each path starts
+/// where it is written.
 #[test]
 fn arguments_variables_and_a_folder_of_the_description_reach_the_program() {
     let folder = fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap();
     // The file gives the folder, which starts where the file is. The rest
-    // comes as operations, where a path starts where the command is typed.
+    // comes as bare overrides and flags, where a path starts where the command
+    // is typed.
     let text = "cli = \"claude-code\"\ncwd = \".\"\n\n[env]\nSTAND_IN = \"of the file\"\n";
     let command = Command::new(env!("CARGO_BIN_EXE_agent"))
-        .arg("run")
+        .args(["run", "-c"])
         .arg(written("around", text))
         .args([
             "program=tests/stand-in/claude",
-            "arguments=[\"--say=extra\"]",
+            "--arguments=--say=extra",
             "prompt=where?",
-            "~env.STAND_IN=set",
+            "--env.STAND_IN=set",
         ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .stdin(Stdio::null())
@@ -201,4 +208,23 @@ fn arguments_variables_and_a_folder_of_the_description_reach_the_program() {
     let said = format!(r#"{{"text":"{} set"}}"#, folder.display());
     assert_eq!(texts, [r#"{"text":"extra"}"#, said.as_str()]);
     assert_eq!(command.status.code(), Some(0));
+
+    // Built-in `clic` features (`--help`, `--print-config`, JSON config) work.
+    let json_cfg = Path::new(env!("CARGO_TARGET_TMPDIR")).join("command-json.json");
+    fs::write(
+        &json_cfg,
+        r#"{"cli":"claude-code","conversation":{"permissions":"everything"}}"#,
+    )
+    .unwrap();
+    let printed = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .args(["-c"])
+        .arg(&json_cfg)
+        .args(["--print-config", "run"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(printed.status.code(), Some(0));
+    let out = String::from_utf8(printed.stdout).unwrap();
+    assert!(out.contains("cli = \"claude-code\""), "{out}");
+    assert!(out.contains("permissions = \"everything\""), "{out}");
 }

@@ -11,8 +11,6 @@ mod codex;
 mod json;
 #[cfg(feature = "run")]
 mod os;
-#[cfg(all(feature = "run", feature = "serde"))]
-mod read;
 mod rules;
 #[cfg(feature = "run")]
 mod run;
@@ -77,7 +75,7 @@ impl From<io::Error> for Error {
 /// The CLI of a coding agent.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Cli {
     /// Anthropic's `claude`.
@@ -149,6 +147,8 @@ pub struct Needs {
 
 /// How a CLI is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Mode {
     /// One prompt and one turn: the program reads the prompt and works.
     /// Nobody answers it, so what the rules ask for is denied.
@@ -161,7 +161,7 @@ pub enum Mode {
 /// What a conversation is opened with. It takes place in the folder where
 /// the caller starts the program.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
 pub struct Conversation {
     /// The id of an earlier conversation to go on with, as an
@@ -286,7 +286,7 @@ impl Usage {
 
 /// One limit of the plan of an account.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Limit {
     /// The models it covers, as the CLI names them. `None` covers the
     /// whole plan.

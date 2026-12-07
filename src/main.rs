@@ -1,39 +1,350 @@
-//! The `agent` command: runs the program of a CLI as its chain of files
-//! and operations describes, and prints what the agent says, one event on
-//! each line. In a chat, it reads what to ask of the agent on its input,
-//! one request on each line. Or it does an errand on the account of the
-//! home folder that the chain names, and prints what came of it.
+//! The `agent` command: runs the program of a CLI from config files (TOML or
+//! JSON), environment variables, and CLI arguments via `clic`, and prints what
+//! the agent says, one event on each line. In a chat, it reads what to ask of
+//! the agent on its input, one request on each line. Or it opens the CLI's own
+//! screen, or does an errand on the account of its home folder.
 
-use std::env;
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::{self, BufRead, Write};
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
 use std::process::{ExitCode, ExitStatus};
 use std::thread;
 
-use agent::{Error as AgentError, Link, Operation, Request, Run, Speaker};
+use agent::{
+    Cli as AgentCli, Conversation, Covers, Error as AgentError, Link, Operation,
+    Permissions as AgentPermissions, Request, Rule as AgentRule, Ruling as AgentRuling, Run,
+    Speaker, Usage,
+};
+use clic::tree::{Entry, Node, Scalar};
+use clic::value::{ReadCtx, TypeSpec, Value};
+use clic::{Clic, ErrorKind, Path as ClicPath, Written, exit};
+
+/// Speak to the CLI of a coding agent through one interface.
+#[derive(Debug, Clic)]
+#[clic(name = "agent", version, overrides = "both")]
+struct CliArgs {
+    /// The coding agent CLI to speak to.
+    cli: Cli,
+    /// Program name on PATH or path to the CLI binary.
+    program: Option<Written>,
+    /// Arguments of the CLI's own, after the ones of the library.
+    #[clic(default)]
+    arguments: Vec<String>,
+    /// Variables to add or override in the program's environment.
+    #[clic(default)]
+    env: BTreeMap<String, String>,
+    /// Folder the program starts in, where the conversation takes place.
+    cwd: Option<ClicPath>,
+    /// Home folder where the CLI keeps its login and settings.
+    home: Option<ClicPath>,
+    /// One prompt for a one-shot run; omit to run a JSON chat.
+    prompt: Option<String>,
+    /// Conversation settings.
+    #[clic(default)]
+    conversation: ConversationArgs,
+    /// Command to perform.
+    #[clic(subcommand)]
+    command: Subcommand,
+}
+
+#[derive(Debug, Clic)]
+enum Subcommand {
+    /// Run a one-shot prompt or an interactive JSON chat.
+    Run,
+    /// Open the CLI's own terminal screen for the conversation.
+    Terminal,
+    /// Sign in the account of the home folder.
+    SignIn,
+    /// Read account sign-in status and plan limits.
+    Account,
+    /// Sign out the account of the home folder.
+    SignOut,
+}
+
+#[derive(Debug, Clone, Copy, Clic)]
+enum Cli {
+    ClaudeCode,
+    Codex,
+    Antigravity,
+}
+
+impl From<Cli> for AgentCli {
+    fn from(cli: Cli) -> AgentCli {
+        match cli {
+            Cli::ClaudeCode => AgentCli::ClaudeCode,
+            Cli::Codex => AgentCli::Codex,
+            Cli::Antigravity => AgentCli::Antigravity,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clic)]
+struct ConversationArgs {
+    /// Id of an earlier conversation to resume.
+    resume: Option<String>,
+    /// Additional instructions for the agent.
+    instructions: Option<String>,
+    /// Model name as known by the CLI.
+    model: Option<String>,
+    /// Reasoning effort level as known by the CLI.
+    effort: Option<String>,
+    /// What the agent may do without asking (`"everything"`, or a table of `rules` and `search`).
+    #[clic(default)]
+    permissions: PermissionsArg,
+    /// Tokens already used by a resumed conversation.
+    #[clic(default)]
+    used: UsageArgs,
+}
+
+#[derive(Debug, Default, Clic)]
+struct UsageArgs {
+    #[clic(default)]
+    input: u64,
+    #[clic(default)]
+    cached: u64,
+    #[clic(default)]
+    stored: u64,
+    #[clic(default)]
+    output: u64,
+}
+
+#[derive(Debug, Default)]
+struct PermissionsArg(AgentPermissions);
+
+#[derive(Debug, Default, Clic)]
+struct RestrictedPermissionsArg {
+    /// Named permission rules merged across layers.
+    #[clic(default)]
+    rules: BTreeMap<String, RuleArg>,
+    /// Whether the agent may search the web.
+    #[clic(default)]
+    search: bool,
+}
+
+impl Value for PermissionsArg {
+    const TYPE_SPEC: TypeSpec = <RestrictedPermissionsArg as Value>::TYPE_SPEC;
+    const HAS_IMPLICIT_DEFAULT: bool = true;
+
+    fn implicit_default() -> Option<Self> {
+        Some(Self(AgentPermissions::default()))
+    }
+
+    fn read(entry: &Entry, ctx: &mut ReadCtx) -> Option<Self> {
+        match &entry.node {
+            Node::Scalar(Scalar::String(word)) | Node::Typed { value: word, .. } => {
+                if let Node::Typed {
+                    value,
+                    parse_error: Some(err),
+                } = &entry.node
+                    && value.starts_with('{')
+                {
+                    ctx.error(entry, ErrorKind::Syntax, err.clone());
+                    return None;
+                }
+                if word == "everything" {
+                    Some(Self(AgentPermissions::Everything))
+                } else {
+                    ctx.error(
+                        entry,
+                        ErrorKind::Deserialize,
+                        format!(
+                            "invalid value: string {word:?}, expected \"everything\" or a table \
+                             with `rules` and `search`"
+                        ),
+                    );
+                    None
+                }
+            }
+            Node::Table(_) => {
+                let restricted = <RestrictedPermissionsArg as Value>::read(entry, ctx)?;
+                Some(Self(AgentPermissions::Restricted {
+                    rules: restricted.rules.into_values().map(|rule| rule.0).collect(),
+                    search: restricted.search,
+                }))
+            }
+            other => {
+                ctx.error(
+                    entry,
+                    ErrorKind::Deserialize,
+                    format!(
+                        "invalid type: {}, expected \"everything\" or a table with `rules` and \
+                         `search`",
+                        other.type_name()
+                    ),
+                );
+                None
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct RuleArg(AgentRule);
+
+#[derive(Debug, Clone, Copy, Clic)]
+enum Kind {
+    Read,
+    Write,
+    Command,
+    Fetch,
+    Mcp,
+}
+
+impl Kind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Kind::Read => "read",
+            Kind::Write => "write",
+            Kind::Command => "command",
+            Kind::Fetch => "fetch",
+            Kind::Mcp => "mcp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Clic)]
+enum Ruling {
+    Allow,
+    Ask,
+    Deny,
+}
+
+impl From<Ruling> for AgentRuling {
+    fn from(ruling: Ruling) -> AgentRuling {
+        match ruling {
+            Ruling::Allow => AgentRuling::Allow,
+            Ruling::Ask => AgentRuling::Ask,
+            Ruling::Deny => AgentRuling::Deny,
+        }
+    }
+}
+
+#[derive(Debug, Clic)]
+struct RuleKeysArg {
+    /// Action kind covered by this rule (`read`, `write`, `command`, `fetch`, `mcp`).
+    kind: Kind,
+    /// Target path for `read` or `write` (starts at the conversation folder).
+    path: Option<PathBuf>,
+    /// Target command prefix words for `command`.
+    command: Option<String>,
+    /// Target domain for `fetch`.
+    domain: Option<String>,
+    /// Target MCP server name for `mcp`.
+    server: Option<String>,
+    /// Target MCP tool name for `mcp`.
+    tool: Option<String>,
+    /// Decision (`allow`, `ask`, `deny`).
+    decision: Ruling,
+}
+
+impl Value for RuleArg {
+    const TYPE_SPEC: TypeSpec = <RuleKeysArg as Value>::TYPE_SPEC;
+
+    fn read(entry: &Entry, ctx: &mut ReadCtx) -> Option<Self> {
+        let keys = <RuleKeysArg as Value>::read(entry, ctx)?;
+        let kind = keys.kind.as_str();
+        let targets = [
+            ("path", keys.path.is_some(), ["read", "write"].as_slice()),
+            ("command", keys.command.is_some(), &["command"]),
+            ("domain", keys.domain.is_some(), &["fetch"]),
+            ("server", keys.server.is_some(), &["mcp"]),
+            ("tool", keys.tool.is_some(), &["mcp"]),
+        ];
+        let mut valid = true;
+        for (key, given, kinds) in targets {
+            if given && !kinds.contains(&kind) {
+                let kinds = kinds.join("` or `");
+                ctx.error(
+                    entry,
+                    ErrorKind::Validation,
+                    format!("`{key}` is for a rule of kind `{kinds}`"),
+                );
+                valid = false;
+            }
+        }
+        let covers = match keys.kind {
+            Kind::Read => Covers::Read(keys.path),
+            Kind::Write => Covers::Write(keys.path),
+            Kind::Command => match keys.command {
+                Some(command) => {
+                    let words: Vec<String> = command.split_whitespace().map(String::from).collect();
+                    if words.is_empty() {
+                        ctx.error(entry, ErrorKind::Validation, "`command` holds no word");
+                        return None;
+                    }
+                    Covers::Command(Some(words))
+                }
+                None => Covers::Command(None),
+            },
+            Kind::Fetch => Covers::Fetch(keys.domain),
+            Kind::Mcp => Covers::Mcp {
+                server: keys.server,
+                tool: keys.tool,
+            },
+        };
+        valid.then_some(Self(AgentRule {
+            covers,
+            decision: keys.decision.into(),
+        }))
+    }
+}
+
+impl CliArgs {
+    fn into_parts(self) -> (Run, Subcommand) {
+        let program = self.program.map(|written| {
+            let is_path =
+                written.text.contains('/') || (cfg!(windows) && written.text.contains('\\'));
+            if is_path {
+                written.resolve()
+            } else {
+                PathBuf::from(written.text)
+            }
+        });
+        let run = Run {
+            cli: self.cli.into(),
+            program,
+            arguments: self.arguments,
+            env: self.env,
+            cwd: self.cwd.map(ClicPath::into_inner),
+            home: self.home.map(ClicPath::into_inner),
+            prompt: self.prompt,
+            conversation: Conversation {
+                resume: self.conversation.resume,
+                instructions: self.conversation.instructions,
+                model: self.conversation.model,
+                effort: self.conversation.effort,
+                permissions: self.conversation.permissions.0,
+                used: Usage {
+                    input: self.conversation.used.input,
+                    cached: self.conversation.used.cached,
+                    stored: self.conversation.used.stored,
+                    output: self.conversation.used.output,
+                },
+            },
+        };
+        (run, self.command)
+    }
+}
 
 fn main() -> ExitCode {
-    let verbs = ["run", "terminal", "sign-in", "account", "sign-out"];
-    let chain = clic::chain("agent", &verbs, env::args_os().skip(1));
-    let status = chain.map_err(Into::into).and_then(|(verb, chain)| {
-        let run: Run = clic::described(&chain)?;
-        match verb {
-            "terminal" => {
-                let shown = run.terminal();
-                let ended = shown.map_err(|error| failed(&run, error))?;
-                Ok(status(ended))
-            }
-            "sign-in" => errand(&run, Operation::SignIn),
-            "account" => errand(&run, Operation::Read),
-            "sign-out" => errand(&run, Operation::SignOut),
-            _ => converse(&run),
-        }
-    });
+    let args = CliArgs::parse();
+    let (run, command) = args.into_parts();
+    let status = match command {
+        Subcommand::Terminal => run
+            .terminal()
+            .map(status)
+            .map_err(|error| failed(&run, error).into()),
+        Subcommand::SignIn => errand(&run, Operation::SignIn),
+        Subcommand::Account => errand(&run, Operation::Read),
+        Subcommand::SignOut => errand(&run, Operation::SignOut),
+        Subcommand::Run => converse(&run),
+    };
     ExitCode::from(status.unwrap_or_else(|error| {
         eprintln!("agent: {error}");
-        clic::FAILED
+        exit::FAILED
     }))
 }
 
@@ -62,11 +373,11 @@ fn errand(run: &Run, operation: Operation) -> Result<u8, Box<dyn Error>> {
     match doing.ended() {
         Ok(outcome) => {
             writeln!(printed, "{}", serde_json::to_string(&outcome)?)?;
-            Ok(0)
+            Ok(exit::OK)
         }
         Err(AgentError::ErrandFailed(reason)) => {
             eprintln!("agent: {reason}");
-            Ok(1)
+            Ok(exit::ERROR)
         }
         Err(error) => Err(failed(run, error).into()),
     }
@@ -102,10 +413,10 @@ fn failed(run: &Run, error: AgentError) -> String {
 
 /// The status to end with, which says how the program ended.
 fn status(ended: ExitStatus) -> u8 {
-    let exited = ended.code().map(clic::exited);
+    let exited = ended.code().map(exit::exited);
     #[cfg(unix)]
-    let exited = exited.or_else(|| ended.signal().map(clic::signaled));
-    exited.unwrap_or(clic::FAILED)
+    let exited = exited.or_else(|| ended.signal().map(exit::signaled));
+    exited.unwrap_or(exit::FAILED)
 }
 
 /// Reads the requests of a chat on the input of the command, one on each

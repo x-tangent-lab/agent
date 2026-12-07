@@ -318,3 +318,93 @@ fn what_no_rule_covers_is_asked_and_a_search_is_allowed_or_denied() {
         assert_eq!(ruling, Ruling::Allow, "{action:?}");
     }
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn public_types_round_trip_through_pure_serde() {
+    use agent::{Cli, Conversation, Event, Limit, Link, Mode, Operation, Outcome, Usage};
+
+    let perms = Permissions::Restricted {
+        rules: vec![
+            rule(Covers::Read(Some(".".into())), Ruling::Allow),
+            rule(Covers::Write(None), Ruling::Deny),
+            rule(Covers::Command(words("cargo test")), Ruling::Allow),
+            rule(Covers::Fetch(Some("example.org".into())), Ruling::Allow),
+            rule(
+                Covers::Mcp {
+                    server: Some("docs".into()),
+                    tool: Some("search".into()),
+                },
+                Ruling::Ask,
+            ),
+        ],
+        search: true,
+    };
+    let encoded = serde_json::to_string(&perms).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Permissions>(&encoded).unwrap(),
+        perms
+    );
+
+    let everything = serde_json::to_string(&Permissions::Everything).unwrap();
+    assert_eq!(everything, "\"everything\"");
+    assert_eq!(
+        serde_json::from_str::<Permissions>(&everything).unwrap(),
+        Permissions::Everything
+    );
+
+    let conv = Conversation {
+        resume: Some("abc".into()),
+        instructions: Some("Brief.".into()),
+        model: Some("haiku".into()),
+        effort: Some("low".into()),
+        permissions: perms,
+        used: Usage {
+            input: 10,
+            cached: 4,
+            stored: 2,
+            output: 3,
+        },
+    };
+    let encoded = serde_json::to_string(&conv).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Conversation>(&encoded).unwrap(),
+        conv
+    );
+
+    for cli in [Cli::ClaudeCode, Cli::Codex, Cli::Antigravity] {
+        let s = serde_json::to_string(&cli).unwrap();
+        assert_eq!(serde_json::from_str::<Cli>(&s).unwrap(), cli);
+    }
+    for mode in [Mode::OneShot, Mode::Chat] {
+        let s = serde_json::to_string(&mode).unwrap();
+        assert_eq!(serde_json::from_str::<Mode>(&s).unwrap(), mode);
+    }
+    for op in [Operation::SignIn, Operation::Read, Operation::SignOut] {
+        let s = serde_json::to_string(&op).unwrap();
+        assert_eq!(serde_json::from_str::<Operation>(&s).unwrap(), op);
+    }
+    let link = Link {
+        url: "https://example.org".into(),
+        code: Some("ABCD".into()),
+    };
+    assert_eq!(
+        serde_json::from_str::<Link>(&serde_json::to_string(&link).unwrap()).unwrap(),
+        link
+    );
+    let outcome = Outcome::Limits(vec![Limit {
+        covers: Some("Plan".into()),
+        window_minutes: Some(300),
+        used: 0.25,
+        resets_at: Some(1_796_000_000),
+    }]);
+    assert_eq!(
+        serde_json::from_str::<Outcome>(&serde_json::to_string(&outcome).unwrap()).unwrap(),
+        outcome
+    );
+    let event = Event::Text("hi".into());
+    assert_eq!(
+        serde_json::from_str::<Event>(&serde_json::to_string(&event).unwrap()).unwrap(),
+        event
+    );
+}
