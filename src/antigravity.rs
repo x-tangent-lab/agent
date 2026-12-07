@@ -23,10 +23,36 @@ pub(crate) const NEEDS: Needs = Needs {
         ("oauth2.googleapis.com", 443),
         ("www.googleapis.com", 443),
     ],
+    api_destinations: &[("generativelanguage.googleapis.com", 443)],
+    api_key_env: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     login: ".gemini/antigravity-cli/antigravity-oauth-token",
     conversations: ".gemini/antigravity-cli/conversations",
+    settings: &[
+        ".gemini/antigravity-cli/settings.json",
+        ".gemini/config/config.json",
+        ".gemini/config/hooks.json",
+        ".gemini/config/mcp_config.json",
+    ],
+    state_paths: &[
+        ".gemini/antigravity-cli/conversations",
+        ".gemini/antigravity-cli/conversation_summaries.db",
+        ".gemini/antigravity-cli/brain",
+        ".gemini/antigravity-cli/annotations",
+        ".gemini/antigravity-cli/cache",
+        ".gemini/antigravity-cli/crashes",
+        ".gemini/antigravity-cli/daemon",
+        ".gemini/antigravity-cli/history.jsonl",
+        ".gemini/antigravity-cli/implicit",
+        ".gemini/antigravity-cli/log",
+        ".gemini/antigravity-cli/persistent_terminals",
+        ".gemini/antigravity-cli/presence",
+        ".gemini/antigravity-cli/updater",
+        ".gemini/config/projects",
+    ],
     no_update: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
-    elsewhere: &[],
+    // Clearing the session bus keeps an isolated home folder from reading or
+    // writing the desktop keyring shared across homes.
+    elsewhere: &["DBUS_SESSION_BUS_ADDRESS"],
 };
 
 /// The arguments of a run, the files of its home folder, and how to speak
