@@ -8,8 +8,8 @@ It works at two levels. A session translates: it turns what the caller wants int
 
 A session:
 
-- Give the arguments to start a CLI's program with, for a conversation that is new or resumed, with its instructions, its model, its effort and what the agent may do without asking. And the files to write in the program's home folder, for a CLI that reads some of its settings only from there.
-- Turn what the caller wants into the bytes to write to the program: a message, the answer to a request for a permission, a reply to an agent question, an interrupt.
+- Give the arguments to start a CLI's program with, for a conversation that is new, resumed, or forked, with its instructions, model, effort, streaming mode, attached MCP servers, optional output JSON schema, and what the agent may do without asking. And the files to write in the program's home folder, for a CLI that reads some of its settings only from there.
+- Turn what the caller wants into the bytes to write to the program: a plain-text or multimodal (text + image) message, the answer to a request for a permission, a reply to an agent question, a mid-chat model or effort switch, an interrupt.
 - Turn the bytes the program writes into events that all CLIs share: the id of the conversation, text and reasoning (as complete blocks, incremental deltas, or both), a tool call (with its unified action and file diffs) and its result, a request for a permission, a question from the agent, the tokens that the conversation used so far, context window occupancy, plan updates, and the end of a turn. Anything else passes through as the program wrote it.
 - Decide what the agent may do, by rules that mean the same for every CLI. Each CLI is set to ask before everything it does, and the session answers each request: what the rules allow or deny at once, and the rest by asking the caller. A request names its action in terms that all CLIs share.
 - Hold what a program cannot take yet, and give it once it can: a message for a Codex thread or an Antigravity session that is not open, an interrupt for a turn that has not started.
@@ -47,7 +47,7 @@ It speaks to each CLI in two modes: a chat, of many turns, with permissions and 
 
 Each CLI also has a form for one prompt, which the crate does not use, so that a one-shot run goes as a chat does: Claude Code's print mode takes the prompt as plain text, Codex has `codex exec`, and Antigravity has `agy --print`.
 
-A third mode is the CLI's own screen, as when a person starts it in a terminal: a run opens it in the terminal of the caller, with the model, the instructions, the effort and the conversation to resume, and the person types and answers there. The rules do not apply to it, since the library sees nothing of it: the CLI asks the person, as it is set to. Antigravity's screen has no place for instructions or for an effort, and the run refuses them.
+A third mode is the CLI's own screen, as when a person starts it in a terminal: a run opens it in the terminal of the caller, with the model, the instructions, the effort and the conversation to resume or fork, and the person types and answers there. The rules do not apply to it, since the library sees nothing of it: the CLI asks the person, as it is set to. Antigravity's screen has no place for instructions, and the run refuses them.
 
 An errand goes through these programs:
 
@@ -81,7 +81,7 @@ How each CLI is set to ask before everything:
 
 ## The command
 
-`agent` is built on `clic` v1 and reads its description from TOML or JSON config files (`-c` / `--config`), `AGENT_*` environment variables, and CLI flags or bare `key=value` overrides, applied in order. `agent run` does a run, `agent terminal` opens the CLI's own screen, and `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder. Built-in `--help`, `--version`, `--print-config`, `--print-default-config`, `--unset` and `--completions` work across all subcommands.
+`agent` is built on `clic` v1 and reads its description from TOML or JSON config files (`-c` / `--config`), `AGENT_*` environment variables, and CLI flags or bare `key=value` overrides, applied in order. `agent run` does a run, `agent terminal` opens the CLI's own screen, `agent models` lists available models and reasoning efforts, and `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder. Built-in `--help`, `--version`, `--print-config`, `--print-default-config`, `--unset` and `--completions` work across all subcommands.
 
 ```text
 agent run -c agent.toml
@@ -99,7 +99,7 @@ The description holds what the library is given, under the same names:
 - `cwd` is the folder the program starts in, which is where the conversation takes place. Without it, that is the folder of the command. One that has no root starts where it is written, as `program` does.
 - `home` is the home folder of the program, where it keeps its login and where the files that set it to ask are written. Antigravity needs one of its own. One that has no root starts where it is written.
 - `prompt` is the one prompt of a one-shot run. Without it, the run is a chat.
-- `[conversation]` holds `resume`, `instructions`, `model`, `effort`, `stream` (`blocks`, `deltas`, or `both`), `permissions` and `used`. All can be left out.
+- `[conversation]` holds `resume`, `fork`, `instructions`, `model`, `effort`, `stream` (`blocks`, `deltas`, or `both`), `mcp_servers` (named `stdio` or `http` tables), `output_schema` (JSON Schema), `permissions` and `used`. All can be left out.
 - `used` holds the tokens that a conversation which is resumed used before, as the last count of its earlier runs said them: `input`, `cached`, `stored` and `output`. The count goes on from there. Codex counts the whole conversation itself, and is taken at its word.
 - `permissions` is `"everything"`, or a table: `search`, which is `true` when the agent may search the web, and `[conversation.permissions.rules.<name>]`, each rule under a name. A rule has `kind`, which is `read`, `write`, `command`, `fetch` or `mcp`, its target if it wants one, and `decision`, which is `allow`, `ask` or `deny`. The target is `path` for reading and writing, `command` for a command, its first words with spaces between them, `domain` for fetching, and `server` and `tool` for an MCP tool.
 
@@ -126,9 +126,12 @@ In a chat, it reads what to ask of the agent on its input, one line of JSON for 
 
 | Line | What it asks |
 |---|---|
-| `{"message":"…"}` | A message for the agent, which starts a turn. |
+| `{"message":"…"}` | A plain-text message for the agent, which starts a turn. |
+| `{"send":{"content":[{"text":"…"},{"image":{"data":"…","media_type":"image/png"}}]}}` | A multimodal message (text and/or base64 images) for the agent, which starts a turn. |
 | `{"answer":{"request":"p1","decision":"allow"}}` | The answer to the request for a permission that had this id: `allow`, `allow-always`, which allows the same action from now on, or `deny`. |
 | `{"reply":{"request":"q1","answers":{"choice":["Yes"]}}}` | The reply to an agent question with this id (omit `answers` or set `null` to decline). |
+| `{"set-model":"opus"}` | Switch the model for subsequent turns. |
+| `{"set-effort":"high"}` | Switch the reasoning effort level for subsequent turns. |
 | `"interrupt"` | Stop the turn. |
 
 A line that is not a request is said on the standard error, and the chat goes on. A one-shot run reads nothing.
