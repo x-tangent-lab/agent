@@ -7,10 +7,13 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::{Cli, Limit, antigravity, claude, codex};
+use crate::{Cli, Error, Limit, antigravity, claude, codex};
 
 /// What is done with the account of a home folder.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Operation {
     /// Sign in, in place of the account that the home holds, if any.
     SignIn,
@@ -22,7 +25,7 @@ pub enum Operation {
 
 /// Where to sign in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Link {
     /// The page to open, in any browser, on any machine.
     pub url: String,
@@ -32,8 +35,9 @@ pub struct Link {
 }
 
 /// What came of an errand.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Outcome {
     /// The home is signed in.
@@ -265,14 +269,16 @@ impl Errand {
 
     /// What came of the errand, once its program has ended, by what it
     /// wrote and whether it ended well. The error says why it failed.
-    pub fn outcome(&self, succeeded: bool) -> Result<Outcome, String> {
-        if self.unread.is_empty() {
-            return (self.way.outcome)(&self.heard, succeeded);
-        }
-        let mut heard = self.heard.clone();
-        let line = String::from_utf8_lossy(&self.unread);
-        record(&line, &self.waiting, &mut heard);
-        (self.way.outcome)(&heard, succeeded)
+    pub fn outcome(&self, succeeded: bool) -> Result<Outcome, Error> {
+        let outcome = if self.unread.is_empty() {
+            (self.way.outcome)(&self.heard, succeeded)
+        } else {
+            let mut heard = self.heard.clone();
+            let line = String::from_utf8_lossy(&self.unread);
+            record(&line, &self.waiting, &mut heard);
+            (self.way.outcome)(&heard, succeeded)
+        };
+        outcome.map_err(Error::ErrandFailed)
     }
 }
 

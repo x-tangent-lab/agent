@@ -38,6 +38,7 @@ pub struct Rule {
 
 /// The actions that a rule covers. One that has no target covers every
 /// action of its kind.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Covers {
     /// Reading the file at this path, or anything in the folder at this
@@ -67,7 +68,7 @@ pub enum Covers {
 /// What a rule decides. Where several rules cover an action, the strictest
 /// decides, whatever their order: deny, then ask, then allow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Ruling {
     Allow,
@@ -76,6 +77,7 @@ pub enum Ruling {
 }
 
 /// What the agent asks to do, in the terms that all CLIs share.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
@@ -327,4 +329,196 @@ fn host(url: &str) -> Option<String> {
     };
     let host = host.strip_suffix('.').unwrap_or(host);
     (!host.is_empty() && !host.ends_with('.')).then(|| host.to_ascii_lowercase())
+}
+
+#[cfg(feature = "serde")]
+mod serde_impl {
+    use std::collections::BTreeMap;
+    use std::fmt;
+    use std::path::PathBuf;
+
+    use serde::de::value::MapAccessDeserializer;
+    use serde::de::{Error, MapAccess, Unexpected, Visitor};
+    use serde::ser::SerializeStruct;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{Covers, Permissions, Rule, Ruling};
+
+    impl Serialize for Permissions {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            match self {
+                Permissions::Everything => serializer.serialize_str("everything"),
+                Permissions::Restricted { rules, search } => {
+                    let mut state = serializer.serialize_struct("Permissions", 2)?;
+                    state.serialize_field("rules", rules)?;
+                    state.serialize_field("search", search)?;
+                    state.end()
+                }
+            }
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum RulesData {
+        List(Vec<Rule>),
+        Map(BTreeMap<String, Rule>),
+    }
+
+    impl Default for RulesData {
+        fn default() -> Self {
+            Self::List(Vec::new())
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Permissions {
+        fn deserialize<D: Deserializer<'de>>(data: D) -> Result<Permissions, D::Error> {
+            struct Written;
+            impl<'de> Visitor<'de> for Written {
+                type Value = Permissions;
+
+                fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                    formatter.write_str("\"everything\", or a table with `rules` and `search`")
+                }
+
+                fn visit_str<E: Error>(self, word: &str) -> Result<Permissions, E> {
+                    match word {
+                        "everything" => Ok(Permissions::Everything),
+                        _ => Err(E::invalid_value(Unexpected::Str(word), &self)),
+                    }
+                }
+
+                fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Permissions, M::Error> {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Keys {
+                        #[serde(default)]
+                        rules: RulesData,
+                        #[serde(default)]
+                        search: bool,
+                    }
+                    let keys = Keys::deserialize(MapAccessDeserializer::new(map))?;
+                    let rules = match keys.rules {
+                        RulesData::List(rules) => rules,
+                        RulesData::Map(rules) => rules.into_values().collect(),
+                    };
+                    Ok(Permissions::Restricted {
+                        rules,
+                        search: keys.search,
+                    })
+                }
+            }
+            data.deserialize_any(Written)
+        }
+    }
+
+    impl Serialize for Rule {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            #[derive(Serialize)]
+            struct Keys<'a> {
+                kind: &'static str,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                path: Option<&'a PathBuf>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                command: Option<String>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                domain: Option<&'a str>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                server: Option<&'a str>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                tool: Option<&'a str>,
+                decision: Ruling,
+            }
+            let mut keys = Keys {
+                kind: "",
+                path: None,
+                command: None,
+                domain: None,
+                server: None,
+                tool: None,
+                decision: self.decision,
+            };
+            match &self.covers {
+                Covers::Read(path) => {
+                    keys.kind = "read";
+                    keys.path = path.as_ref();
+                }
+                Covers::Write(path) => {
+                    keys.kind = "write";
+                    keys.path = path.as_ref();
+                }
+                Covers::Command(words) => {
+                    keys.kind = "command";
+                    keys.command = words.as_ref().map(|words| words.join(" "));
+                }
+                Covers::Fetch(domain) => {
+                    keys.kind = "fetch";
+                    keys.domain = domain.as_deref();
+                }
+                Covers::Mcp { server, tool } => {
+                    keys.kind = "mcp";
+                    keys.server = server.as_deref();
+                    keys.tool = tool.as_deref();
+                }
+            }
+            keys.serialize(serializer)
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Rule {
+        fn deserialize<D: Deserializer<'de>>(data: D) -> Result<Rule, D::Error> {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Keys {
+                kind: String,
+                path: Option<PathBuf>,
+                command: Option<String>,
+                domain: Option<String>,
+                server: Option<String>,
+                tool: Option<String>,
+                decision: Ruling,
+            }
+            let keys = Keys::deserialize(data)?;
+            let targets = [
+                ("path", keys.path.is_some(), ["read", "write"].as_slice()),
+                ("command", keys.command.is_some(), &["command"]),
+                ("domain", keys.domain.is_some(), &["fetch"]),
+                ("server", keys.server.is_some(), &["mcp"]),
+                ("tool", keys.tool.is_some(), &["mcp"]),
+            ];
+            let kind = keys.kind.as_str();
+            for (key, given, kinds) in targets {
+                if given && !kinds.contains(&kind) {
+                    let kinds = kinds.join("` or `");
+                    let wrong = format!("`{key}` is for a rule of kind `{kinds}`");
+                    return Err(D::Error::custom(wrong));
+                }
+            }
+            let words = |command: String| {
+                let words: Vec<String> = command.split_whitespace().map(String::from).collect();
+                match words.is_empty() {
+                    true => Err(D::Error::custom("`command` holds no word")),
+                    false => Ok(words),
+                }
+            };
+            let covers = match kind {
+                "read" => Covers::Read(keys.path),
+                "write" => Covers::Write(keys.path),
+                "command" => Covers::Command(keys.command.map(words).transpose()?),
+                "fetch" => Covers::Fetch(keys.domain),
+                "mcp" => Covers::Mcp {
+                    server: keys.server,
+                    tool: keys.tool,
+                },
+                other => {
+                    let kinds = &["read", "write", "command", "fetch", "mcp"];
+                    return Err(D::Error::unknown_variant(other, kinds));
+                }
+            };
+            Ok(Rule {
+                covers,
+                decision: keys.decision,
+            })
+        }
+    }
 }

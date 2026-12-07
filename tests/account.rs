@@ -2,7 +2,22 @@
 //! 2026, cut down: where to sign in, what came of it, and the limits of a
 //! plan. No test here starts a program.
 
-use agent::{Cli, Errand, Limit, Link, Operation, Outcome};
+use agent::{Cli, Errand, Error, Limit, Link, Operation, Outcome};
+
+fn failed(result: Result<Outcome, Error>) -> String {
+    match result {
+        Err(Error::ErrandFailed(reason)) => reason,
+        other => panic!("expected errand failure, got {other:?}"),
+    }
+}
+
+fn outcome_eq(a: &Result<Outcome, Error>, b: &Result<Outcome, Error>) {
+    match (a, b) {
+        (Ok(a), Ok(b)) => assert_eq!(a, b),
+        (Err(Error::ErrandFailed(a)), Err(Error::ErrandFailed(b))) => assert_eq!(a, b),
+        _ => panic!("outcomes differ: {a:?} vs {b:?}"),
+    }
+}
 
 /// An errand that has read these bytes, cut at every place: one byte at a
 /// time and all at once read the same.
@@ -14,8 +29,8 @@ fn read(cli: Cli, operation: Operation, written: &str) -> Errand {
         cut.read(&[*byte]);
     }
     assert_eq!(cut.link(), whole.link());
-    assert_eq!(cut.outcome(true), whole.outcome(true));
-    assert_eq!(cut.outcome(false), whole.outcome(false));
+    outcome_eq(&cut.outcome(true), &whole.outcome(true));
+    outcome_eq(&cut.outcome(false), &whole.outcome(false));
     whole
 }
 
@@ -45,9 +60,9 @@ fn each_cli_says_where_to_sign_in() {
     // The prompt that waits for the code is not part of what comes after.
     assert_eq!(errand.code(" a1#b2\n"), b"a1#b2\n");
     errand.read(b"Couldn't log in: That code wasn't accepted.\n");
-    assert_eq!(errand.outcome(true), Ok(Outcome::SignedIn));
+    assert_eq!(errand.outcome(true).unwrap(), Outcome::SignedIn);
     let reason = "Couldn't log in: That code wasn't accepted.";
-    assert_eq!(errand.outcome(false), Err(reason.to_owned()));
+    assert_eq!(failed(errand.outcome(false)), reason);
 
     let codex = concat!(
         "Follow these steps to sign in with ChatGPT using device code authorization:\n",
@@ -110,7 +125,7 @@ fn claude_code_reads_an_account_from_its_report() {
         limit(None, 300, 0.03, Some(1_795_861_200)),
         limit(Some("Fable"), 10_080, 0.73, Some(1_796_191_200)),
     ];
-    assert_eq!(errand.outcome(true), Ok(Outcome::Limits(limits)));
+    assert_eq!(errand.outcome(true).unwrap(), Outcome::Limits(limits));
     // It has nothing to write.
     assert!(errand.done_writing());
 
@@ -120,7 +135,7 @@ fn claude_code_reads_an_account_from_its_report() {
         Operation::Read,
         &format!("{signed_out}\n{result}\n"),
     );
-    assert_eq!(errand.outcome(true), Ok(Outcome::SignedOut));
+    assert_eq!(errand.outcome(true).unwrap(), Outcome::SignedOut);
 
     let offline = r#"{"type":"assistant","usage_report":{"rate_limits":{"limits":null}}}"#;
     let errand = read(
@@ -128,8 +143,8 @@ fn claude_code_reads_an_account_from_its_report() {
         Operation::Read,
         &format!("{offline}\n{result}\n"),
     );
-    let failed = "Claude Code could not read the limits of the plan";
-    assert_eq!(errand.outcome(true), Err(failed.to_owned()));
+    let failed_msg = "Claude Code could not read the limits of the plan";
+    assert_eq!(failed(errand.outcome(true)), failed_msg);
 }
 
 /// Codex is asked for its account and for the limits of its plan, and its
@@ -155,7 +170,7 @@ fn codex_reads_an_account_from_its_app_server() {
         limit(None, 10_080, 0.25, Some(1_796_448_862)),
         limit(Some("Spark"), 300, 0.5, None),
     ];
-    assert_eq!(errand.outcome(true), Ok(Outcome::Limits(expected)));
+    assert_eq!(errand.outcome(true).unwrap(), Outcome::Limits(expected));
     assert!(errand.done_writing());
 
     let account = r#"{"id":1,"result":{"account":null,"requiresOpenaiAuth":true}}"#;
@@ -165,17 +180,14 @@ fn codex_reads_an_account_from_its_app_server() {
         Operation::Read,
         &format!("{limits}\n{account}\n"),
     );
-    assert_eq!(errand.outcome(true), Ok(Outcome::SignedOut));
+    assert_eq!(errand.outcome(true).unwrap(), Outcome::SignedOut);
 
     // A program that ended before it answered says why, even without a
     // trailing newline.
     let errand = read(Cli::Codex, Operation::Read, "error: no such server\n");
-    assert_eq!(
-        errand.outcome(false),
-        Err("error: no such server".to_owned())
-    );
+    assert_eq!(failed(errand.outcome(false)), "error: no such server");
     let errand = read(Cli::Codex, Operation::Read, "error: no newline");
-    assert_eq!(errand.outcome(false), Err("error: no newline".to_owned()));
+    assert_eq!(failed(errand.outcome(false)), "error: no newline");
 }
 
 /// Antigravity reports one line for each limit, with the share that
@@ -194,7 +206,7 @@ fn antigravity_reads_an_account_from_its_lines() {
         limit(Some("Gemini Models"), 10_080, 0.22, Some(1_796_282_047)),
         limit(Some("Claude and GPT models"), 300, 0.0, None),
     ];
-    assert_eq!(errand.outcome(true), Ok(Outcome::Limits(limits)));
+    assert_eq!(errand.outcome(true).unwrap(), Outcome::Limits(limits));
 
     let asked = concat!(
         "Authentication required. Please visit the URL to log in:\n",
@@ -203,13 +215,13 @@ fn antigravity_reads_an_account_from_its_lines() {
         "error: authentication failed or timed out\n",
     );
     let errand = read(Cli::Antigravity, Operation::Read, asked);
-    assert_eq!(errand.outcome(false), Ok(Outcome::SignedOut));
+    assert_eq!(errand.outcome(false).unwrap(), Outcome::SignedOut);
     let closed = concat!(
         "Error: authentication required. Run 'agy' to log in, then retry.\n",
         "error: authentication failed or timed out\n",
     );
     let errand = read(Cli::Antigravity, Operation::Read, closed);
-    assert_eq!(errand.outcome(false), Ok(Outcome::SignedOut));
+    assert_eq!(errand.outcome(false).unwrap(), Outcome::SignedOut);
 
     // It signs out with the request of `agy acp`.
     let errand = Errand::new(Cli::Antigravity, Operation::SignOut);
@@ -226,6 +238,6 @@ fn antigravity_reads_an_account_from_its_lines() {
         Operation::SignOut,
         &format!("{started}\n{answered}\n"),
     );
-    assert_eq!(errand.outcome(true), Ok(Outcome::SignedOut));
+    assert_eq!(errand.outcome(true).unwrap(), Outcome::SignedOut);
     assert!(errand.done_writing());
 }

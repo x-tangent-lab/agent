@@ -348,21 +348,22 @@ A program that uses the crate can:
 - Describe a run, as a `Run`, which holds what the keys of the command hold. `Run::new` gives a chat with the program that the makers of a CLI install, in the folder and with the environment of the caller.
 - Start a run (`Run::start`), which gives a `Speaker` and a `Running`.
 - Ask through the speaker (`Speaker::ask`) for a `Request`: `Message`, `Answer` or `Interrupt`. Letting go of the `Speaker` ends a chat.
-- Take the events of the `Running` one by one, and wait for the program to end (`Running::ended`). Letting go of the `Running` kills the run.
+- Take the events of the `Running` one by one (`Iterator::next`, non-blocking `Running::try_next`, or timed `Running::recv_timeout`), and wait for the program to end (`Running::ended`). Letting go of the `Running` kills the run.
 - Ask a run which program it starts (`Run::binary`).
 - Open the CLI's own screen for a run (`Run::terminal`).
 - Do an errand at the first level, with an `Errand`, made by `Errand::new` for a `Cli` and an `Operation` (`SignIn`, `Read` or `SignOut`). It gives its arguments, its opening, the `Link` of a sign-in, with its `url` and its `code`, the bytes that give the program the code, whether it has nothing more to write, and its `Outcome`: `SignedIn`, `SignedOut`, or `Limits`, which holds each `Limit` of the plan with its `covers`, `window_minutes`, `used` and `resets_at`.
-- Do an errand with a run (`Run::errand`), which gives a `Doing`: wait for the link (`Doing::link`), give the code (`Doing::code`), and wait for what came of it (`Doing::ended`). Letting go of the `Doing` kills the errand.
+- Do an errand with a run (`Run::errand`), which gives a `Doing`: wait for the link (`Doing::link` or `Doing::link_timeout`), give the code (`Doing::code`), and wait for what came of it (`Doing::ended`). Letting go of the `Doing` kills the errand.
+- Match errors programmatically through the `#[non_exhaustive]` typed `Error` enum (`MissingHome`, `UnsupportedScreen`, `ErrandFailed`, `Io`). Extensible public enums (`Cli`, `Event`, `End`, `Action`, `Covers`, `Operation`, `Outcome`, `Request`, `Error`) are `#[non_exhaustive]`.
 
 The features of the crate, in `Cargo.toml`:
 
-- `serde` lets a run be read from data, under the names of the keys of the command, and lets what a chat is asked and what a run tells be read and written as data: requests, events, and what came of an errand. It brings the `clic` crate, which says where a path was written.
-- `command` builds the `agent` command. It turns `serde` on, with the chain of the `clic` crate. It is on by default.
-- With neither, a run, its requests and its events are not read or written as data, and the crate does not depend on the `clic` crate.
+- `run` (on by default) enables the cross-platform process runner (`Run`, `Running`, `Speaker`, `Doing`) and brings `rustix` on Unix. Without it, the crate is a pure portable sans-I/O library.
+- `serde` enables symmetric `Serialize` and `Deserialize` across public configuration, event, request, and account types without depending on `clic`.
+- `command` (on by default) builds the `agent` CLI on `clic` v1.0.0 and turns on `run` and `serde`.
 
 ## The command
 
-`agent` takes a verb, then a description as a chain, which the `clic` crate reads: TOML files and operations on single keys, applied in order. The description holds what the library is given, under the same names.
+`agent` is built on `clic` v1 (`#[derive(Clic)]` with `overrides = "both"`): it reads TOML and JSON config files (`-c` / `--config`, repeatable, or `AGENT_CONFIG`), `AGENT_*` environment variables, and CLI flags or bare `key=value` overrides, with built-in `--help`, `--version`, `--unset`, `--interactive`, `--print-config`, `--print-default-config`, and `--completions`. The description holds what the library is given, under the same names.
 
 - `agent run` does a run: one-shot when the description has a prompt, a chat when it has none.
 - `agent terminal` opens the CLI's own screen for the same description.
@@ -440,10 +441,11 @@ An errand prints what came of it as one line of JSON:
 
 The command ends with:
 
-- For `agent run` and `agent terminal`, the status of the program, or 128 plus the number of the signal that ended the program, as in a shell.
-- For an errand, 0 when it printed what came of it, and 1 when the errand failed. It then says why on the standard error.
-- 125 when it cannot run what it is given: a verb that is not one of the five, a description that is wrong, a program that cannot be started, or a run that the library refuses. It says why on the standard error, after "agent: ". For a verb that is wrong, that is how the command is used. For a description, it is what is wrong, after the file or the operation that wrote it.
-- 125 also when it can no longer print what the agent says.
+- For `agent run` and `agent terminal`, the status of the program (on Unix, 128 plus the number of the signal that ended it).
+- For an errand, 0 when it printed what came of it, and 1 (`clic::exit::ERROR`) when the errand failed, printing the reason on standard error.
+- 2 (`clic::exit::USAGE`) on CLI usage errors (unknown flag or subcommand).
+- 1 (`clic::exit::ERROR`) on config syntax, deserialization, or validation errors (with exact file:line or source provenance from `clic`).
+- 125 (`clic::exit::FAILED`) when the program cannot be started, a run is refused by the library, or events can no longer be written to standard output.
 
 One file serves a one-shot run and a chat. This is the first example of the README, which holds the examples that the tests run:
 
@@ -474,12 +476,12 @@ decision = "allow"
 ```
 
 ```console
-$ agent run agent.toml prompt="Which planet is the largest?"
+$ agent run -c agent.toml prompt="Which planet is the largest?"
 {"conversation":"0b0d"}
 {"text":"Jupiter."}
 {"usage":{"input":12,"cached":0,"stored":0,"output":3}}
 {"ended":"done"}
-$ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And the smallest?"}' | agent run agent.toml
+$ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And the smallest?"}' | agent run -c agent.toml
 {"conversation":"0b0d"}
 {"text":"Jupiter."}
 {"usage":{"input":12,"cached":0,"stored":0,"output":3}}
@@ -491,8 +493,11 @@ $ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And th
 
 ## Requirements and limits
 
-- A run, and an errand that a run does, need Linux 5.3 or later: the run watches the program through a file descriptor of its process.
-- They need `/bin/sh`, which ends the program when its caller is gone.
+- The sans-I/O protocol layer (`Session`, `Errand`, `Permissions`) is pure Rust with no OS requirements and compiles on any platform when `run` is disabled.
+- The process runner (`run` feature, default on) supports:
+  - Linux 5.3 or later (`pidfd_open`, `poll`, process groups, and `/bin/sh` guard).
+  - macOS and BSDs (`kqueue` `EVFILT_PROC`, `poll`, process groups, and `/bin/sh` guard).
+  - Windows (Job Objects with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and piped I/O threads; sets both `HOME` and `USERPROFILE`).
 - To use a CLI, the host has the CLI of the agent, signed in.
 - A session, and an errand at the first level, start nothing.
 - A process that has left the process group of the program is not ended. A process does that by starting a group or a session of its own.
@@ -510,16 +515,16 @@ $ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And th
 
 ## Files
 
-- `src/lib.rs`: it has the README as its documentation. It holds what all the CLIs share: the choice of a CLI, what its program needs, the modes, a conversation, the events, the count of tokens, a limit of a plan, and the session.
-- `src/rules.rs`: what the agent may do: the permissions of a conversation, the rules they hold, the actions an agent asks for, and what the rules decide for each.
-- `src/run.rs`: a run of the program of a CLI: it starts it, carries bytes between it and the session or the errand that speaks to it, and tells the caller what it says.
+- `src/lib.rs`: it has the README as its documentation (when `run` is enabled). It holds what all the CLIs share: the choice of a CLI, what its program needs, the modes, a conversation, the events, the count of tokens, a limit of a plan, the typed `Error`, and the session.
+- `src/rules.rs`: what the agent may do: the permissions of a conversation, the rules they hold (including pure symmetric `serde`), the actions an agent asks for, and what the rules decide for each.
+- `src/run.rs`: a run of the program of a CLI (`run` feature): `Run`, `Request`, `Speaker`, `Running`, and `Doing`.
+- `src/os.rs`: platform-specific process supervision and non-blocking I/O (`pidfd` on Linux, `kqueue` on macOS/BSD, Job Objects and pipe threads on Windows).
 - `src/account.rs`: what is done with the account that a home folder holds: signing in, reading whether it is signed in and the limits of its plan, and signing out.
 - `src/claude.rs`: Claude Code: the arguments of its print mode, the JSON lines it reads and writes there, and the actions its tools stand for.
 - `src/codex.rs`: Codex: its app server, the JSON-RPC messages of a chat there, and the actions its requests stand for.
 - `src/antigravity.rs`: Antigravity: `agy acp`, the files of its home folder that set it to ask, the JSON-RPC messages of a chat there, and the actions its tools stand for.
-- `src/read.rs`: what reading a run from data needs besides the names of its keys: a path that starts where it was written, and permissions that are a word or a table of rules.
 - `src/json.rs`: reading the fields of a JSON message.
-- `src/main.rs`: the `agent` command.
+- `src/main.rs`: the `agent` command built on `clic` v1.
 
 The files of the tests are under "Tests".
 
@@ -581,6 +586,11 @@ The files of the tests are under "Tests".
 - **The crate is to be finished.** On 27 November 2026 the owner approved the plan for accounts with: "ok, we need to finalize lib/agent at some point, we can't continue to spend hours working on this". The plan was the three errands at both levels, with the three verbs of the command, a command of several verbs in the `clic` crate, the destinations where each CLI renews its login, and a fix for the keyring that homes share. What is agreed is built with the least work, with no new thread of research and no feature on top.
 - **A repository of its own, and no `test-support`.** On 5 December 2026 the owner wrote of the libraries: "I'm thinking about moving the libraries to their own individual repo, to make sure they are developped independently, with their initial spec." On 6 December 2026 the owner was asked whether to move this one, keeping the three tests that used `test-support` and dropping the test of the README, and answered: "yes, and no dependency on test-support". `test-support` is a crate of the repository that this crate came from. Three tests used it to tell whether a program that a test started still runs: what they need of it is now `tests/ticks/mod.rs`. The fourth typed the commands that the README shows, with the stand-in, and compared what they print: it is removed, and nothing takes its place.
 - **No public generic ACP target.** On 6 December 2026 the owner decided to remove generic `Cli::Acp` compatibility ("let's remove our compatibility to ACP (we should only look at ACP in term of what we are missing)"). ACP remains strictly internal to Antigravity's `agy acp` transport, and serves as a reference for capabilities to unify across Claude Code, Codex and Antigravity.
+- **Cross-platform standard on `clic` v1, with versioned JSONL schema in the long-term plan.** On 6 December 2026 the owner decided to evolve the crate into a cross-platform standard built on `clic` v1.0.0, keeping the CLI JSONL protocol unversioned for now while the API matures, and keeping a versioned wire contract + generated JSON Schema for non-Rust tools in the long-term plan.
+
+## Long-term plan
+
+- **Self-describing cross-language JSONL standard:** Once the event, request, config, and session schemas stabilize, add a wire protocol version and generate a machine-readable JSON Schema directly from the Rust types so tools in TypeScript, Python, Go, and editors can generate typed clients automatically.
 
 Not confirmed by the owner:
 
