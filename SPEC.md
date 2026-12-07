@@ -40,7 +40,7 @@ An errand goes through these programs:
 |---|---|---|---|
 | Claude Code | `claude auth login` | `claude --print /usage --output-format=stream-json --verbose`, which reports the usage of the plan | `claude auth logout` |
 | Codex | `codex login --device-auth` | `codex app-server`, asked for the account (`account/read`) and for its limits (`account/rateLimits/read`) | `codex logout` |
-| Antigravity | `agy acp --login` | `agy --print /usage`, which reports a line for each limit | `agy acp`, with the `logout` request of the protocol |
+| Antigravity | `agy acp --login` | `agy usage --json`, reporting plan quotas or sign-in status immediately | `agy acp`, with the `logout` request of the protocol |
 
 How stable each interface is:
 
@@ -361,12 +361,14 @@ How each CLI's account is read:
   - Its window is 300 minutes when its kind is `session`, and 10080 minutes, a week, when its kind starts with `weekly`. Any other kind has no length.
   - The share used is its `percent`, as a share. A limit that has none is left out.
 - **Codex** answers two requests. When the account is none, the home is signed out. When `account.type` is `apiKey`, it returns `Outcome::ApiKey` with `API_KEY_WARNING`. Otherwise each limit that it reports has up to two windows, and each window is a limit: it covers the models that the name of the limit says, or the whole plan when it has no name, with its length, the percent used and its end as Codex gives them.
-- **Antigravity** accepts structured JSON quota reports (when emitted) as well as tab-separated lines in four parts: the models it covers, its window, the share that remains as a percent, and when it starts again.
+- **Antigravity** runs `agy usage --json` and parses structured JSON quota reports (falling back to legacy tab-separated lines).
   - A window that starts with "Weekly" is 10080 minutes, and one that starts with "Five Hour" is 300. Any other has no length.
   - The share used is what does not remain.
   - A window that has not started says 1970, and has no end.
-  - A home that is signed out gets no such line, and is told that authentication is required: the home is then signed out. The input of the program is closed at once, so that Antigravity says so at once.
+  - A home that is signed out is told "please sign in" or "authentication required" immediately: the home is then signed out.
+  - A signed-in account with no published quota summary ("no quota summary is available") returns `Outcome::Limits(vec![])`.
 - For Codex and Antigravity, whether the program ended well does not count for a read.
+- At the `Run` level, when `Operation::Read` sees `Outcome::SignedOut` while an API-key environment variable from `Needs::api_key_env` is non-empty in the run's environment, `Doing::ended` returns `Outcome::ApiKey` with `API_KEY_WARNING` uniformly across all three CLIs.
 
 At the second level, a run does the errand:
 
