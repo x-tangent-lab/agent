@@ -70,8 +70,11 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
     if let Some(effort) = &conversation.effort {
         settings.push(("thought_level", effort.clone()));
     }
+    let mut mcp_servers: Vec<String> = conversation.mcp_servers.keys().cloned().collect();
+    mcp_servers.sort_by_key(|name| std::cmp::Reverse(name.len()));
     let chat = Box::new(Sessions {
         open: open(conversation),
+        mcp_servers,
         settings,
         resumed: (!conversation.fork)
             .then(|| conversation.resume.clone())
@@ -141,13 +144,18 @@ fn files(search: bool) -> Vec<(PathBuf, Vec<u8>)> {
 /// not known by name. `None` for a tool that acts on nothing outside the
 /// conversation.
 pub(crate) fn action(call: &Value) -> Option<Action> {
-    let raw = &call["rawInput"];
+    action_with_servers(call, &[])
+}
+
+fn action_with_servers(call: &Value, servers: &[String]) -> Option<Action> {
+    let raw = input(call);
     let given = |fields: &[&str]| {
         let mut given = fields.iter().map(|field| text(raw, field));
         given.find(|value| !value.is_empty()).map(str::to_owned)
     };
     let path = |fields: &[&str]| given(fields).map(PathBuf::from);
-    let known = match text(call, "name") {
+    let name = text(call, "name");
+    let known = match name {
         "read_file" | "view_file" => path(&["Path", "AbsolutePath"]).map(Action::Read),
         "list_dir" | "grep_search" | "find_by_name" => {
             path(&["DirectoryPath", "SearchPath", "SearchDirectory"]).map(Action::Look)
@@ -162,15 +170,56 @@ pub(crate) fn action(call: &Value) -> Option<Action> {
         "run_command" => given(&["CommandLine"]).map(Action::Command),
         "read_url" | "read_url_content" => given(&["Url"]).map(Action::Fetch),
         "search_web" => Some(Action::Search(text(raw, "query").to_owned())),
+        "call_mcp_tool" => match (
+            given(&["ServerName", "server_name", "serverName", "server"]),
+            given(&["ToolName", "tool_name", "toolName", "tool"]),
+        ) {
+            (Some(server), Some(tool)) => Some(Action::Mcp { server, tool }),
+            _ => None,
+        },
+        "read_resource" | "list_resources" => {
+            given(&["ServerName", "server_name", "serverName", "server"]).map(|server| {
+                Action::Mcp {
+                    server,
+                    tool: name.to_owned(),
+                }
+            })
+        }
         // Seeing what was granted, updating the checklist, and subagents,
         // whose own tools ask in their turn.
         "list_permissions" | "update_steps" | "invoke_subagent" | "manage_subagents"
         | "send_message" => {
             return None;
         }
-        _ => None,
+        _ => mcp_by_name(tool(call), servers),
     };
     known.or_else(|| fallback_action(call))
+}
+
+/// Parses an MCP action from a prefixed tool name (`mcp__<server>__<tool>`,
+/// `mcp:<server>:<tool>`, or `mcp_<server>_<tool>`), preferring configured
+/// MCP server names sorted longest-first when splitting single underscores.
+fn mcp_by_name(name: &str, servers: &[String]) -> Option<Action> {
+    let pair = if let Some(rest) = name.strip_prefix("mcp__") {
+        rest.split_once("__")
+    } else if let Some(rest) = name.strip_prefix("mcp:") {
+        rest.split_once(':')
+    } else if let Some(rest) = name.strip_prefix("mcp_") {
+        servers
+            .iter()
+            .find_map(|server| {
+                let tool = rest.strip_prefix(server.as_str())?.strip_prefix('_')?;
+                Some((server.as_str(), tool))
+            })
+            .or_else(|| rest.split_once('_'))
+    } else {
+        None
+    };
+    let (server, tool) = pair?;
+    (!server.is_empty() && !tool.is_empty()).then(|| Action::Mcp {
+        server: server.to_owned(),
+        tool: tool.to_owned(),
+    })
 }
 
 /// The action for a tool call not recognized by name, from its kind,
@@ -298,6 +347,8 @@ enum Sent {
 struct Sessions {
     /// The request that opens the session.
     open: Value,
+    /// Configured MCP server names sorted longest-first for `mcp_<server>_<tool>`.
+    mcp_servers: Vec<String>,
     /// The settings to give the session once it is open: the id of each
     /// option, and its value.
     settings: Vec<(&'static str, String)>,
@@ -508,7 +559,8 @@ impl Sessions {
                 let id = text(update, "toolCallId");
                 if self.tools.insert(id.to_owned()) {
                     let name = tool(update);
-                    let action = action(update).unwrap_or_else(|| Action::Other(name.to_owned()));
+                    let action = action_with_servers(update, &self.mcp_servers)
+                        .unwrap_or_else(|| Action::Other(name.to_owned()));
                     let raw = input(update);
                     events.push(Event::ToolCall {
                         id: id.to_owned(),
@@ -567,7 +619,7 @@ impl Sessions {
             "session/request_permission" => {
                 self.flush(events);
                 let call = &params["toolCall"];
-                let Some(action) = action(call) else {
+                let Some(action) = action_with_servers(call, &self.mcp_servers) else {
                     replies.push(chosen(id, &params["options"], true));
                     return;
                 };

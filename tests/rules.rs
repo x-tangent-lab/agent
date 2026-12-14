@@ -287,8 +287,29 @@ fn an_mcp_rule_covers_a_server_or_one_tool_of_it() {
             (mcp("docs", "search"), Ruling::Allow),
             (mcp("docs", "delete"), Ruling::Deny),
             (mcp("mail", "search"), Ruling::Ask),
+            // An unknown tool on a server with a denied tool is asked, not allowed.
+            (mcp("docs", ""), Ruling::Ask),
+            (mcp("", "search"), Ruling::Ask),
+            (mcp("", ""), Ruling::Ask),
         ],
     );
+    let allow_docs = [
+        rule(
+            Covers::Mcp {
+                server: Some("docs".into()),
+                tool: None,
+            },
+            Ruling::Allow,
+        ),
+        rule(
+            Covers::Mcp {
+                server: Some("mail".into()),
+                tool: Some("delete".into()),
+            },
+            Ruling::Deny,
+        ),
+    ];
+    decided(&allow_docs, false, &[(mcp("docs", ""), Ruling::Allow)]);
 }
 
 #[test]

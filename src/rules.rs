@@ -207,16 +207,37 @@ impl Permissions {
             },
             Action::Search(_) if search => Some(Ruling::Allow),
             Action::Search(_) => Some(Ruling::Deny),
-            Action::Mcp { server, tool } => ruled(&|covers| match covers {
-                Covers::Mcp {
-                    server: named,
-                    tool: one,
-                } => {
-                    named.as_ref().is_none_or(|named| named == server)
-                        && one.as_ref().is_none_or(|one| one == tool)
-                }
-                _ => false,
-            }),
+            Action::Mcp { server, tool } => {
+                let covered = ruled(&|covers| match covers {
+                    Covers::Mcp {
+                        server: named,
+                        tool: one,
+                    } => {
+                        named
+                            .as_ref()
+                            .is_none_or(|named| !server.is_empty() && named == server)
+                            && one
+                                .as_ref()
+                                .is_none_or(|one| !tool.is_empty() && one == tool)
+                    }
+                    _ => false,
+                });
+                let wary = (server.is_empty() || tool.is_empty())
+                    && rules.iter().any(|rule| match &rule.covers {
+                        Covers::Mcp {
+                            server: named,
+                            tool: one,
+                        } if rule.decision != Ruling::Allow => {
+                            let server_ok = server.is_empty()
+                                || named.as_ref().is_none_or(|named| named == server);
+                            let tool_ok =
+                                tool.is_empty() || one.as_ref().is_none_or(|one| one == tool);
+                            server_ok && tool_ok
+                        }
+                        _ => false,
+                    });
+                covered.max(wary.then_some(Ruling::Ask))
+            }
             Action::Other(_) => None,
         };
         decided.unwrap_or(Ruling::Ask)

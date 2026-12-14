@@ -553,10 +553,39 @@ fn the_rules_answer_each_cli_by_the_action_it_asks_for() {
             rule(Covers::Read(Some("secrets".into())), Ruling::Deny),
             rule(Covers::Write(Some("secrets".into())), Ruling::Deny),
             rule(Covers::Command(Some(git_status)), Ruling::Allow),
+            rule(
+                Covers::Mcp {
+                    server: Some("my_db".into()),
+                    tool: Some("query".into()),
+                },
+                Ruling::Allow,
+            ),
+            rule(
+                Covers::Mcp {
+                    server: Some("my_db".into()),
+                    tool: Some("read_resource".into()),
+                },
+                Ruling::Allow,
+            ),
+            rule(
+                Covers::Mcp {
+                    server: Some("my_db".into()),
+                    tool: Some("drop".into()),
+                },
+                Ruling::Deny,
+            ),
         ],
         search: false,
     };
     let conversation = Conversation {
+        mcp_servers: std::collections::BTreeMap::from([(
+            "my_db".to_owned(),
+            agent::McpServer::Stdio {
+                command: "db-mcp".to_owned(),
+                args: Vec::new(),
+                env: std::collections::BTreeMap::new(),
+            },
+        )]),
         permissions,
         ..Conversation::default()
     };
@@ -626,6 +655,15 @@ fn the_rules_answer_each_cli_by_the_action_it_asks_for() {
         ),
         ("h", "Write", json!({"file_path": "/work/notes.md"}), None),
         ("i", "mcp__docs__search", json!({}), None),
+        ("j", "mcp__my_db__query", json!({}), Some("allow")),
+        ("k", "mcp__my_db__drop", json!({}), Some("deny")),
+        (
+            "l",
+            "ReadMcpResourceTool",
+            json!({"server": "my_db", "uri": "db://schema"}),
+            Some("allow"),
+        ),
+        ("m", "ListMcpResourcesTool", json!({}), None),
     ] {
         let answered = behavior.and_then(|behavior| answer(id, behavior, input.clone()));
         check(&mut claude, ask(id, tool, input), answered);
@@ -724,6 +762,32 @@ fn the_rules_answer_each_cli_by_the_action_it_asks_for() {
         ask(10, call("think", json!({}))),
         chosen(10, "once"),
     );
+    // Antigravity MCP calls (`call_mcp_tool`, `read_resource`, `list_resources`,
+    // and prefixed `mcp_<server>_<tool>` / `mcp:<server>:<tool>`).
+    let mcp_call = named(
+        "call_mcp_tool",
+        json!({"ServerName": "my_db", "ToolName": "query", "Arguments": {}}),
+    );
+    check(&mut antigravity, ask(11, mcp_call), chosen(11, "once"));
+    let mcp_drop = named(
+        "call_mcp_tool",
+        json!({"ServerName": "my_db", "ToolName": "drop", "Arguments": {}}),
+    );
+    check(&mut antigravity, ask(12, mcp_drop), chosen(12, "no"));
+    let mcp_res = named(
+        "read_resource",
+        json!({"ServerName": "my_db", "Uri": "db://schema"}),
+    );
+    check(&mut antigravity, ask(13, mcp_res), chosen(13, "once"));
+    let mcp_list = named("list_resources", json!({"ServerName": "my_db"}));
+    check(&mut antigravity, ask(14, mcp_list), None);
+    let mcp_prefixed = named("mcp_my_db_query", json!({}));
+    check(&mut antigravity, ask(15, mcp_prefixed), chosen(15, "once"));
+    let mcp_colon = named("mcp:my_db:drop", json!({}));
+    check(&mut antigravity, ask(16, mcp_colon), chosen(16, "no"));
+    // Missing server or tool falls back to `other` and is asked.
+    let mcp_incomplete = named("call_mcp_tool", json!({"ServerName": "my_db"}));
+    check(&mut antigravity, ask(17, mcp_incomplete), None);
 }
 
 /// The count of tokens covers the whole conversation. What a CLI counts for
