@@ -41,6 +41,7 @@ fn conversation(resume: Option<&str>, model: &str, mode: Mode) -> Conversation {
         permissions: Permissions::Restricted {
             rules,
             search: false,
+            subagents: true,
         },
         ..Conversation::default()
     }

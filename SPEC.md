@@ -174,9 +174,9 @@ Where each event comes from:
 ### What the agent may do
 
 - What the agent may do without asking is everything, or what rules decide.
-- **Everything** is every action and every tool, without asking, searching the web included.
-- **Rules** come with whether the agent may search the web.
-- With no rule, the agent may do nothing without asking, not even read the files of its folder. That is what a conversation has when it says nothing of permissions, with no search of the web.
+- **Everything** is every action and every tool, without asking, searching the web and spawning subagents included.
+- **Rules** come with whether the agent may search the web and whether it may spawn subagents.
+- With no rule, the agent may do nothing without asking, not even read the files of its folder. That is what a conversation has when it says nothing of permissions, with no search of the web and no subagents.
 - A rule names a kind of action, a target if it wants one, and a decision: allow, ask or deny.
 - A rule that has no target covers every action of its kind.
 - **Read** and **write** take a path. The rule covers that file, or that folder and all it holds. A path that has no root starts at the folder of the conversation.
@@ -200,7 +200,7 @@ Where each event comes from:
   - An MCP action that leaves its server or its tool empty is covered only by a rule that omits that part, and is asked at least when a compatible rule denies or asks.
 - **What decides.** Where several rules cover an action, the strictest decides, whatever their order: deny, then ask, then allow. What no rule covers is asked.
 - **Looking through a folder**, to list it or to search what it holds, is decided by the rules for reading. The rules on what the folder holds count too, when they deny or ask: a folder that holds a denied file may not be searched. An allowed folder in it does not allow the folder above.
-- **A search of the web** is allowed or denied, never asked, since some CLIs cannot ask before one.
+- **A search of the web** and **spawning subagents** are each allowed or denied, never asked, since some CLIs cannot ask before them.
 - **Another tool of the CLI**, which is none of these, is covered by no rule: it is asked.
 
 ### The action that a request stands for
@@ -217,9 +217,9 @@ A request names its action in terms that all CLIs share: to read a file (`read`)
 | `search` | `WebSearch` | None: it never asks before a search | `search_web` |
 | `mcp` | A tool named `mcp__<server>__<tool>`, or `ReadMcpResourceTool` (`read_resource`) / `ListMcpResourcesTool` (`list_resources`) when `server` is given | A tool of an MCP server, which Codex asks for as the server would ask its user. The tool is the one of that server whose use has started. | `call_mcp_tool` (`ServerName` and `ToolName`), `read_resource` / `list_resources` (`ServerName`), or a prefixed tool named `mcp__<server>__<tool>`, `mcp:<server>:<tool>`, or `mcp_<server>_<tool>` |
 | `other` | Any other tool, by its name | Input for a program that a command started, as `writeStdin`. Permissions that the agent asks for, as `permissions`. | Any other tool or kind, or a `read`, `search` or change with no location |
-| Allowed by the session itself | `ToolSearch`, `TodoWrite`, `EnterPlanMode`, `ExitPlanMode`, `Skill`, `StructuredOutput`, `Agent`, `TaskStop` | None | `list_permissions`, `update_steps`, `invoke_subagent`, `manage_subagents`, `send_message`, or kind `think` |
+| Allowed by the session itself | `ToolSearch`, `TodoWrite`, `EnterPlanMode`, `ExitPlanMode`, `Skill`, `StructuredOutput` (plus `Agent`, `TaskStop` when `subagents` is allowed; denied otherwise) | None | `list_permissions`, `update_steps`, or kind `think` (plus `invoke_subagent`, `manage_subagents`, `send_message`, `define_subagent`, `run_workflow`, `swarm` when `subagents` is allowed; denied otherwise) |
 
-- The session allows by itself what a CLI does that acts on nothing outside the conversation: loading the description of a tool, keeping a list of what to do, planning, reading the instructions of a skill, seeing what was granted, or starting and stopping a subagent. The actions of a subagent are asked in their turn.
+- The session allows by itself what a CLI does that acts on nothing outside the conversation: loading the description of a tool, keeping a list of what to do, planning, reading the instructions of a skill, seeing what was granted, or (when `subagents` is allowed) starting and stopping a subagent, whose own actions are asked in their turn.
 - Codex gives a command to a shell, as `<shell> -lc '<line>'`. The action is the line that the agent wrote, when the shell is `bash`, `sh` or `zsh`. Any other command is the action as Codex gives it.
 - Codex names the files of a change when the change starts, before it asks. A request for a change that Codex did not say had started names no file.
 - A tool of Antigravity that the library does not know by its name, or whose input does not hold what its action needs, falls back to the call's kind, locations, and input.
@@ -229,11 +229,11 @@ A request names its action in terms that all CLIs share: to read a file (`read`)
 
 Each CLI is set to ask before everything it does, whatever the permissions. The session answers each request: what the rules allow or deny at once, and the rest by asking the caller. With everything allowed, the session allows each request.
 
-| | How it asks | Searching the web |
-|---|---|---|
-| Claude Code | A rule of its settings that asks before any tool, given for the run: `--settings={"permissions":{"ask":["*"]}}`, with `--permission-mode=default`. It asks on its standard output, as it does for Anthropic's SDK: `--permission-prompt-tool=stdio`. Only the settings of the user are loaded, `--setting-sources=user`: those of the working folder, which could allow more or run hooks, are not. | It asks, and the session allows or denies. |
-| Codex | Its policy for a folder that it does not trust, `approvalPolicy` `untrusted`, which asks before every command and every change of a file. Its own sandbox is off, `danger-full-access`, so that what is allowed does all it does. | On or off: `config.web_search` is `disabled` unless the agent may search. |
-| Antigravity | Its strict mode, in a file of its home folder: `.gemini/antigravity-cli/settings.json` holds `{"toolPermission":"strict"}`. The session also sets the mode of the session to `default`, in which Antigravity asks: a user may have saved another one as the mode sessions start in. | A hook, in the file `.gemini/config/hooks.json` of its home folder, stops each search with "Searching the web is not allowed." When the agent may search, the file holds no hook. |
+| | How it asks | Searching the web | Subagents |
+|---|---|---|---|
+| Claude Code | A rule of its settings that asks before any tool, given for the run: `--settings={"permissions":{"ask":["*"]}}`, with `--permission-mode=default`. It asks on its standard output, as it does for Anthropic's SDK: `--permission-prompt-tool=stdio`. Only the settings of the user are loaded, `--setting-sources=user`: those of the working folder, which could allow more or run hooks, are not. | It asks, and the session allows or denies. | On or off: `--disallowed-tools=Agent,TaskStop` is passed unless allowed, and `can_use_tool` denies them if asked. |
+| Codex | Its policy for a folder that it does not trust, `approvalPolicy` `untrusted`, which asks before every command and every change of a file. Its own sandbox is off, `danger-full-access`, so that what is allowed does all it does. | On or off: `config.web_search` is `disabled` unless the agent may search. | On or off: `config.features` sets `multi_agent` and `multi_agent_v2` to `false` unless allowed. |
+| Antigravity | Its strict mode, in a file of its home folder: `.gemini/antigravity-cli/settings.json` holds `{"toolPermission":"strict"}`. The session also sets the mode of the session to `default`, in which Antigravity asks: a user may have saved another one as the mode sessions start in. | A hook, in the file `.gemini/config/hooks.json` of its home folder, stops each search with "Searching the web is not allowed." When the agent may search, no search hook is written. | A hook in `.gemini/config/hooks.json` stops `invoke_subagent`, `manage_subagents`, `send_message`, `define_subagent`, `run_workflow`, and `swarm` with "Subagents are not allowed." unless allowed, and `session/request_permission` denies them too. |
 
 ### How a request is answered
 
@@ -387,7 +387,7 @@ A program that uses the crate can:
 - Choose a CLI, as a `Cli`: `ClaudeCode`, `Codex` or `Antigravity`.
 - Ask a CLI for the name of its program as its makers install it (`Cli::program`), for the arguments of its screen for a conversation (`Cli::screen`), and for what its program needs around it (`Cli::needs`). That is a `Needs`, which holds `destinations`, `login`, `conversations`, `no_update` and `elsewhere`.
 - Say what a conversation is opened with, as a `Conversation`: the id to resume, the instructions, the model, the effort, the `Permissions` and the `Usage` it used before. A conversation that says nothing is new, with no rule and no search.
-- Say what the agent may do, as `Permissions`: `Everything`, or `Restricted` with rules and whether the agent may search.
+- Say what the agent may do, as `Permissions`: `Everything`, or `Restricted` with rules, whether the agent may search, and whether it may spawn subagents.
 - Write rules, each a `Rule` that holds what it covers, a `Covers` (`Read`, `Write`, `Command`, `Fetch` or `Mcp`), and what it decides, a `Ruling` (`Allow`, `Ask` or `Deny`).
 - Ask what permissions decide for an `Action` of a conversation in a folder (`Permissions::decide`).
 - Translate for a program that it starts itself, with a `Session`, made by `Session::new` for a `Cli`, a `Mode` (`OneShot` or `Chat`), a conversation and a folder.
@@ -436,8 +436,9 @@ The description:
 | `conversation.instructions` | Text | None | Instructions for the agent. |
 | `conversation.model` | Text | The CLI chooses | The model. |
 | `conversation.effort` | Text | The CLI chooses | How hard the model thinks. |
-| `conversation.permissions` | `"everything"`, or a table | A table with no rule and no search | What the agent may do without asking. |
+| `conversation.permissions` | `"everything"`, or a table | A table with no rule, no search, and no subagents | What the agent may do without asking. |
 | `conversation.permissions.search` | `true` or `false` | `false` | Whether the agent may search the web. |
+| `conversation.permissions.subagents` | `true` or `false` | `false` | Whether the agent may spawn or manage subagents. |
 | `[conversation.permissions.rules.<name>]` | Table | No rule | A rule, under a name. |
 | `kind`, in a rule | `read`, `write`, `command`, `fetch` or `mcp` | It is an error | The kind of action. |
 | `decision`, in a rule | `allow`, `ask` or `deny` | It is an error | What the rule decides. |

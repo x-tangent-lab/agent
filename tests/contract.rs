@@ -130,6 +130,7 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
         permissions: Permissions::Restricted {
             rules: vec![reading.clone()],
             search: false,
+            subagents: false,
         },
         ..Conversation::default()
     };
@@ -141,6 +142,7 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
         permissions: Permissions::Restricted {
             rules: vec![reading, commanding],
             search: false,
+            subagents: false,
         },
         ..new.clone()
     };

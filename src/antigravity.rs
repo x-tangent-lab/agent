@@ -75,6 +75,7 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
     let chat = Box::new(Sessions {
         open: open(conversation),
         mcp_servers,
+        subagents: conversation.permissions.subagents(),
         settings,
         resumed: (!conversation.fork)
             .then(|| conversation.resume.clone())
@@ -95,7 +96,10 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
     });
     Setup {
         arguments: vec!["acp".to_owned()],
-        files: files(conversation.permissions.search()),
+        files: files(
+            conversation.permissions.search(),
+            conversation.permissions.subagents(),
+        ),
         chat,
     }
 }
@@ -119,23 +123,43 @@ pub(crate) fn screen(conversation: &Conversation) -> Result<Vec<String>, String>
         .collect())
 }
 
+/// Tools that start, message, or manage subagents in Antigravity.
+const SUBAGENT_TOOLS: [&str; 6] = [
+    "invoke_subagent",
+    "manage_subagents",
+    "send_message",
+    "define_subagent",
+    "run_workflow",
+    "swarm",
+];
+
 /// The files that set Antigravity to ask before every action, which it
 /// reads from its home folder alone. It never asks before a search of the
-/// web: a hook stops each one, unless the agent may search.
-fn files(search: bool) -> Vec<(PathBuf, Vec<u8>)> {
+/// web, and stops subagents at the hook layer too when they are forbidden.
+fn files(search: bool, subagents: bool) -> Vec<(PathBuf, Vec<u8>)> {
     let settings = json!({"toolPermission": "strict"});
-    let denied = json!({"decision": "deny", "reason": "Searching the web is not allowed."});
-    let hook = json!({"type": "command", "command": format!("echo '{denied}'")});
-    let stop = json!({"PreToolUse": [{"matcher": "search_web", "hooks": [hook]}]});
-    let hooks = if search {
-        json!({})
-    } else {
-        json!({ "no-web-search": stop })
+    let stop = |matcher: &str, reason: &str| {
+        let denied = json!({"decision": "deny", "reason": reason});
+        let hook = json!({"type": "command", "command": format!("echo '{denied}'")});
+        json!({"PreToolUse": [{"matcher": matcher, "hooks": [hook]}]})
     };
+    let mut hooks = serde_json::Map::new();
+    if !search {
+        hooks.insert(
+            "no-web-search".to_owned(),
+            stop("search_web", "Searching the web is not allowed."),
+        );
+    }
+    if !subagents {
+        hooks.insert(
+            "no-subagents".to_owned(),
+            stop(&SUBAGENT_TOOLS.join("|"), "Subagents are not allowed."),
+        );
+    }
     let file = |path: &str, content: Value| (PathBuf::from(path), content.to_string().into_bytes());
     vec![
         file(".gemini/antigravity-cli/settings.json", settings),
-        file(".gemini/config/hooks.json", hooks),
+        file(".gemini/config/hooks.json", Value::Object(hooks)),
     ]
 }
 
@@ -186,11 +210,11 @@ fn action_with_servers(call: &Value, servers: &[String]) -> Option<Action> {
             })
         }
         // Seeing what was granted, updating the checklist, and subagents,
-        // whose own tools ask in their turn.
-        "list_permissions" | "update_steps" | "invoke_subagent" | "manage_subagents"
-        | "send_message" => {
+        // whose own tools ask in their turn when subagents are allowed.
+        "list_permissions" | "update_steps" => {
             return None;
         }
+        _ if SUBAGENT_TOOLS.contains(&name) => return None,
         _ => mcp_by_name(tool(call), servers),
     };
     known.or_else(|| fallback_action(call))
@@ -349,6 +373,8 @@ struct Sessions {
     open: Value,
     /// Configured MCP server names sorted longest-first for `mcp_<server>_<tool>`.
     mcp_servers: Vec<String>,
+    /// Whether subagent tools are allowed.
+    subagents: bool,
     /// The settings to give the session once it is open: the id of each
     /// option, and its value.
     settings: Vec<(&'static str, String)>,
@@ -619,6 +645,10 @@ impl Sessions {
             "session/request_permission" => {
                 self.flush(events);
                 let call = &params["toolCall"];
+                if SUBAGENT_TOOLS.contains(&text(call, "name")) {
+                    replies.push(chosen(id, &params["options"], self.subagents));
+                    return;
+                }
                 let Some(action) = action_with_servers(call, &self.mcp_servers) else {
                     replies.push(chosen(id, &params["options"], true));
                     return;
