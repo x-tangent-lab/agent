@@ -29,6 +29,7 @@ fn decided(rules: &[Rule], search: bool, actions: &[(Action, Ruling)]) {
         let permissions = Permissions::Restricted {
             rules: rules.clone(),
             search,
+            subagents: false,
         };
         for (action, expected) in actions {
             let ruling = permissions.decide(action, Path::new(FOLDER));
@@ -360,11 +361,16 @@ fn public_types_round_trip_through_pure_serde() {
             ),
         ],
         search: true,
+        subagents: true,
     };
     let encoded = serde_json::to_string(&perms).unwrap();
     assert_eq!(
         serde_json::from_str::<Permissions>(&encoded).unwrap(),
         perms
+    );
+    assert_eq!(
+        serde_json::from_str::<Permissions>("{}").unwrap(),
+        Permissions::default()
     );
 
     let everything = serde_json::to_string(&Permissions::Everything).unwrap();

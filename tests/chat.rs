@@ -470,13 +470,14 @@ fn allowing_from_now_on_allows_the_same_action_without_asking() {
 }
 
 /// Each CLI is set to ask before everything, whatever the permissions, and
-/// to search the web only when they allow it.
+/// to search the web or spawn subagents only when they allow it.
 #[test]
 fn each_cli_is_set_to_ask_before_everything() {
-    let session = |cli, search| {
+    let session = |cli, search, subagents| {
         let permissions = Permissions::Restricted {
             rules: Vec::new(),
             search,
+            subagents,
         };
         let conversation = Conversation {
             permissions,
@@ -486,43 +487,57 @@ fn each_cli_is_set_to_ask_before_everything() {
     };
 
     // Claude Code: a rule that asks before any tool, the program asks the
-    // session, and the settings of the folder are not loaded.
-    let claude = session(Cli::ClaudeCode, false);
+    // session, the settings of the folder are not loaded, and subagent tools
+    // are disallowed unless `subagents` is `true`.
+    let claude = session(Cli::ClaudeCode, false, false);
     for argument in [
         r#"--settings={"permissions":{"ask":["*"]}}"#,
         "--setting-sources=user",
         "--permission-prompt-tool=stdio",
+        "--disallowed-tools=Agent,TaskStop",
     ] {
         let given = claude.arguments().iter().any(|given| given == argument);
         assert!(given, "{argument}");
     }
     assert!(claude.files().is_empty());
+    let claude_sub = session(Cli::ClaudeCode, false, true);
+    assert!(
+        !claude_sub
+            .arguments()
+            .iter()
+            .any(|given| given.starts_with("--disallowed-tools"))
+    );
 
-    // Codex: its policy for a folder it does not trust, and no sandbox.
-    let thread = |search| {
-        let opening = messages(&session(Cli::Codex, search).opening());
+    // Codex: its policy for a folder it does not trust, no sandbox, and
+    // `web_search` / `features` toggled by `search` and `subagents`.
+    let thread = |search, subagents| {
+        let opening = messages(&session(Cli::Codex, search, subagents).opening());
         let thread = opening
             .into_iter()
             .find(|message| message["method"] == "thread/start");
         thread.expect("the thread is opened")["params"].clone()
     };
-    let params = thread(false);
+    let params = thread(false, false);
     assert_eq!(params["approvalPolicy"], "untrusted");
     assert_eq!(params["sandbox"], "danger-full-access");
     assert_eq!(params["config"]["web_search"], "disabled");
-    assert_eq!(thread(true)["config"], Value::Null);
+    assert_eq!(
+        params["config"]["features"],
+        json!({"multi_agent": false, "multi_agent_v2": false})
+    );
+    assert_eq!(thread(true, true)["config"], Value::Null);
 
-    // Antigravity: files of its home folder, with a hook that stops every
-    // search.
-    let files = |search| {
-        let session = session(Cli::Antigravity, search);
+    // Antigravity: files of its home folder, with hooks that stop web search
+    // and subagent tools unless each is allowed.
+    let files = |search, subagents| {
+        let session = session(Cli::Antigravity, search, subagents);
         let files = session.files().iter().map(|(path, content)| {
             let content: Value = serde_json::from_slice(content).unwrap();
             (path.to_str().unwrap().to_owned(), content)
         });
         files.collect::<Vec<_>>()
     };
-    let denied = files(false);
+    let denied = files(false, false);
     let settings = ".gemini/antigravity-cli/settings.json";
     assert_eq!(
         denied[0],
@@ -537,7 +552,12 @@ fn each_cli_is_set_to_ask_before_everything() {
         .and_then(|said| said.strip_suffix('\''));
     let said: Value = serde_json::from_str(said.unwrap()).unwrap();
     assert_eq!(said["decision"], "deny");
-    assert_eq!(files(true)[1].1, json!({}));
+    let sub_hook = &denied[1].1["no-subagents"]["PreToolUse"][0];
+    assert_eq!(
+        sub_hook["matcher"],
+        "invoke_subagent|manage_subagents|send_message|define_subagent|run_workflow|swarm"
+    );
+    assert_eq!(files(true, true)[1].1, json!({}));
 }
 
 /// What the rules allow or deny is answered at once, by the action that each
@@ -576,6 +596,7 @@ fn the_rules_answer_each_cli_by_the_action_it_asks_for() {
             ),
         ],
         search: false,
+        subagents: false,
     };
     let conversation = Conversation {
         mcp_servers: std::collections::BTreeMap::from([(
@@ -664,6 +685,7 @@ fn the_rules_answer_each_cli_by_the_action_it_asks_for() {
             Some("allow"),
         ),
         ("m", "ListMcpResourcesTool", json!({}), None),
+        ("n", "Agent", json!({"prompt": "help"}), Some("deny")),
     ] {
         let answered = behavior.and_then(|behavior| answer(id, behavior, input.clone()));
         check(&mut claude, ask(id, tool, input), answered);
@@ -725,7 +747,49 @@ fn the_rules_answer_each_cli_by_the_action_it_asks_for() {
     let secret = named("read_file", json!({"Path": "/work/secrets/key"}));
     check(&mut antigravity, ask(2, secret), chosen(2, "no"));
     let subagent = named("invoke_subagent", json!({}));
-    check(&mut antigravity, ask(3, subagent), chosen(3, "once"));
+    check(&mut antigravity, ask(3, subagent.clone()), chosen(3, "no"));
+    // When `subagents` is enabled, subagent tools are allowed at once.
+    let mut with_subagents_claude = Session::new(
+        Cli::ClaudeCode,
+        Mode::Chat,
+        &Conversation {
+            permissions: Permissions::Restricted {
+                rules: Vec::new(),
+                search: false,
+                subagents: true,
+            },
+            ..Conversation::default()
+        },
+        Path::new(FOLDER),
+    );
+    check(
+        &mut with_subagents_claude,
+        json!({
+            "type": "control_request",
+            "request_id": "s1",
+            "request": {"subtype": "can_use_tool", "tool_name": "Agent", "input": {}}
+        }),
+        answer("s1", "allow", json!({})),
+    );
+    let mut with_subagents_agy = Session::new(
+        Cli::Antigravity,
+        Mode::Chat,
+        &Conversation {
+            permissions: Permissions::Restricted {
+                rules: Vec::new(),
+                search: false,
+                subagents: true,
+            },
+            ..Conversation::default()
+        },
+        Path::new(FOLDER),
+    );
+    open_antigravity(&mut with_subagents_agy);
+    check(
+        &mut with_subagents_agy,
+        ask(30, subagent),
+        chosen(30, "once"),
+    );
     let image = json!({"toolCallId": "t", "name": "generate_image", "kind": "other"});
     check(&mut antigravity, ask(4, image), None);
 

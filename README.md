@@ -106,7 +106,7 @@ The description holds what the library is given, under the same names:
 - `prompt` is the one prompt of a one-shot run. Without it, the run is a chat.
 - `[conversation]` holds `resume`, `fork`, `instructions`, `model`, `effort`, `stream` (`blocks`, `deltas`, or `both`), `mcp_servers` (named `stdio` or `http` tables), `output_schema` (JSON Schema), `permissions` and `used`. All can be left out.
 - `used` holds the tokens that a conversation which is resumed used before, as the last count of its earlier runs said them: `input`, `cached`, `stored` and `output`. The count goes on from there. Codex counts the whole conversation itself, and is taken at its word.
-- `permissions` is `"everything"`, or a table: `search`, which is `true` when the agent may search the web, and `[conversation.permissions.rules.<name>]`, each rule under a name. A rule has `kind`, which is `read`, `write`, `command`, `fetch` or `mcp`, its target if it wants one, and `decision`, which is `allow`, `ask` or `deny`. The target is `path` for reading and writing, `command` for a command, its first words with spaces between them, `domain` for fetching, and `server` and `tool` for an MCP tool.
+- `permissions` is `"everything"`, or a table: `search`, which is `true` when the agent may search the web, `subagents`, which is `true` when the agent may spawn or manage subagents (both `false` when omitted), and `[conversation.permissions.rules.<name>]`, each rule under a name. A rule has `kind`, which is `read`, `write`, `command`, `fetch` or `mcp`, its target if it wants one, and `decision`, which is `allow`, `ask` or `deny`. The target is `path` for reading and writing, `command` for a command, its first words with spaces between them, `domain` for fetching, and `server` and `tool` for an MCP tool.
 
 It prints each event as one line of JSON:
 
@@ -282,7 +282,11 @@ fn main() -> Result<(), Error> {
         conversation: Conversation {
             instructions: Some("Answer concisely.".into()),
             stream: Stream::Both, // incremental deltas + complete blocks
-            permissions: Permissions::Restricted { rules, search: false },
+            permissions: Permissions::Restricted {
+                rules,
+                search: false,
+                subagents: false,
+            },
             ..Conversation::default()
         },
         ..Run::new(Cli::ClaudeCode)
@@ -537,6 +541,7 @@ fn main() {
         permissions: Permissions::Restricted {
             rules: vec![tests],
             search: false,
+            subagents: false,
         },
         ..Conversation::default()
     };

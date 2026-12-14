@@ -277,6 +277,7 @@ fn arguments_variables_and_a_folder_of_the_description_reach_the_program() {
             "--unset",
             "model",
             "effort=high",
+            "--permissions.subagents=true",
             "--print-config",
         ])
         .stdin(Stdio::null())
@@ -286,4 +287,5 @@ fn arguments_variables_and_a_folder_of_the_description_reach_the_program() {
     let unset_out = String::from_utf8(unset_alias.stdout).unwrap();
     assert!(!unset_out.contains("model ="), "{unset_out}");
     assert!(unset_out.contains("effort = \"high\""), "{unset_out}");
+    assert!(unset_out.contains("subagents = true"), "{unset_out}");
 }

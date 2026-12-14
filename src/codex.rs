@@ -190,9 +190,15 @@ fn open(conversation: &Conversation) -> Value {
     // it does.
     let mut params = json!({"approvalPolicy": "untrusted", "sandbox": "danger-full-access"});
     let mut config = serde_json::Map::new();
-    // It never asks before a search of the web: it searches, or cannot.
+    // It never asks before a search of the web or a subagent: each is on or off.
     if !conversation.permissions.search() {
         config.insert("web_search".to_owned(), json!("disabled"));
+    }
+    if !conversation.permissions.subagents() {
+        config.insert(
+            "features".to_owned(),
+            json!({"multi_agent": false, "multi_agent_v2": false}),
+        );
     }
     if let Some(effort) = &conversation.effort {
         config.insert("model_reasoning_effort".to_owned(), json!(effort));

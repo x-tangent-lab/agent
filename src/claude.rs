@@ -50,7 +50,10 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
     Setup {
         arguments: arguments(conversation),
         files: Vec::new(),
-        chat: Box::new(Streaming::default()),
+        chat: Box::new(Streaming {
+            subagents: conversation.permissions.subagents(),
+            ..Streaming::default()
+        }),
     }
 }
 
@@ -76,6 +79,9 @@ fn arguments(conversation: &Conversation) -> Vec<String> {
     }
     if let Some(schema) = &conversation.output_schema {
         arguments.push(format!("--json-schema={schema}"));
+    }
+    if !conversation.permissions.subagents() {
+        arguments.push("--disallowed-tools=Agent,TaskStop".to_owned());
     }
     arguments.extend(options(conversation));
     arguments
@@ -132,6 +138,9 @@ pub(crate) fn options(conversation: &Conversation) -> Vec<String> {
     args
 }
 
+/// Tools that start or stop a subagent in Claude Code.
+const SUBAGENT_TOOLS: [&str; 2] = ["Agent", "TaskStop"];
+
 /// The action that the use of a tool stands for, or `None` for a tool that
 /// acts on nothing outside the conversation.
 pub(crate) fn action(tool: &str, input: &Value) -> Option<Action> {
@@ -147,7 +156,7 @@ pub(crate) fn action(tool: &str, input: &Value) -> Option<Action> {
         // Loading the description of a tool, keeping a list of what to do,
         // planning, reading the instructions of a skill, emitting structured
         // output, and starting or stopping a subagent, whose own tools ask in
-        // their turn.
+        // their turn when subagents are allowed.
         "ToolSearch" | "TodoWrite" | "EnterPlanMode" | "ExitPlanMode" | "Skill"
         | "StructuredOutput" | "Agent" | "TaskStop" => return None,
         "ReadMcpResourceTool" | "ListMcpResourcesTool" => {
@@ -182,6 +191,8 @@ pub(crate) fn action(tool: &str, input: &Value) -> Option<Action> {
 /// The chat of the print mode, whose input is streamed too.
 #[derive(Default)]
 struct Streaming {
+    /// Whether subagent tools (`Agent`, `TaskStop`) are allowed.
+    subagents: bool,
     /// The input of each request for a permission that waits for its
     /// answer, by its id: allowing it gives that input back.
     asked: HashMap<String, Value>,
@@ -317,6 +328,10 @@ impl Chat for Streaming {
                         return;
                     }
                     self.asked.insert(id.to_owned(), input.clone());
+                    if SUBAGENT_TOOLS.contains(&tool) {
+                        replies.extend(self.answer(id, self.subagents));
+                        return;
+                    }
                     match action(tool, input) {
                         Some(action) => events.push(Event::Permission {
                             id: id.to_owned(),

@@ -170,7 +170,7 @@ struct ConversationArgs {
     mcp_servers: BTreeMap<String, McpServerArg>,
     /// Optional JSON Schema constraining the agent's final response.
     output_schema: Option<JsonValueArg>,
-    /// What the agent may do without asking (`"everything"`, or a table of `rules` and `search`).
+    /// What the agent may do without asking (`"everything"`, or a table of `rules`, `search` and `subagents`).
     #[clic(default)]
     permissions: PermissionsArg,
     /// Tokens already used by a resumed conversation.
@@ -358,6 +358,9 @@ struct RestrictedPermissionsArg {
     /// Whether the agent may search the web.
     #[clic(default)]
     search: bool,
+    /// Whether the agent may spawn or manage subagents.
+    #[clic(default)]
+    subagents: bool,
 }
 
 impl Value for PermissionsArg {
@@ -388,7 +391,7 @@ impl Value for PermissionsArg {
                         ErrorKind::Deserialize,
                         format!(
                             "invalid value: string {word:?}, expected \"everything\" or a table \
-                             with `rules` and `search`"
+                             with `rules`, `search` and `subagents`"
                         ),
                     );
                     None
@@ -399,6 +402,7 @@ impl Value for PermissionsArg {
                 Some(Self(AgentPermissions::Restricted {
                     rules: restricted.rules.into_values().map(|rule| rule.0).collect(),
                     search: restricted.search,
+                    subagents: restricted.subagents,
                 }))
             }
             other => {
@@ -406,8 +410,8 @@ impl Value for PermissionsArg {
                     entry,
                     ErrorKind::Deserialize,
                     format!(
-                        "invalid type: {}, expected \"everything\" or a table with `rules` and \
-                         `search`",
+                        "invalid type: {}, expected \"everything\" or a table with `rules`, \
+                         `search` and `subagents`",
                         other.type_name()
                     ),
                 );

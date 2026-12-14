@@ -6,8 +6,8 @@ use std::path::{Component, Path, PathBuf};
 /// What the agent may do without asking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Permissions {
-    /// Everything, without asking: every action, every tool, and searching
-    /// the web.
+    /// Everything, without asking: every action, every tool, searching the
+    /// web, and spawning subagents.
     Everything,
     /// What the rules decide. What no rule covers is asked, and is denied
     /// in a one-shot run, where nobody answers. With no rule, the agent may
@@ -17,6 +17,10 @@ pub enum Permissions {
         /// Whether the agent may search the web. A search is allowed or
         /// denied, and never asked: some CLIs cannot ask before one.
         search: bool,
+        /// Whether the agent may spawn or manage subagents. Subagents are
+        /// allowed or denied, and never asked: some CLIs cannot ask before
+        /// one.
+        subagents: bool,
     },
 }
 
@@ -25,6 +29,7 @@ impl Default for Permissions {
         Permissions::Restricted {
             rules: Vec::new(),
             search: false,
+            subagents: false,
         }
     }
 }
@@ -129,7 +134,7 @@ impl Permissions {
     pub fn decide(&self, action: &Action, folder: &Path) -> Ruling {
         let (rules, search) = match self {
             Permissions::Everything => return Ruling::Allow,
-            Permissions::Restricted { rules, search } => (rules, *search),
+            Permissions::Restricted { rules, search, .. } => (rules, *search),
         };
         // The strictest decision of the rules that cover an action, if any
         // does.
@@ -248,6 +253,14 @@ impl Permissions {
         match self {
             Permissions::Everything => true,
             Permissions::Restricted { search, .. } => *search,
+        }
+    }
+
+    /// Whether the agent may spawn or manage subagents.
+    pub(crate) fn subagents(&self) -> bool {
+        match self {
+            Permissions::Everything => true,
+            Permissions::Restricted { subagents, .. } => *subagents,
         }
     }
 }
@@ -369,10 +382,15 @@ mod serde_impl {
         fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             match self {
                 Permissions::Everything => serializer.serialize_str("everything"),
-                Permissions::Restricted { rules, search } => {
-                    let mut state = serializer.serialize_struct("Permissions", 2)?;
+                Permissions::Restricted {
+                    rules,
+                    search,
+                    subagents,
+                } => {
+                    let mut state = serializer.serialize_struct("Permissions", 3)?;
                     state.serialize_field("rules", rules)?;
                     state.serialize_field("search", search)?;
+                    state.serialize_field("subagents", subagents)?;
                     state.end()
                 }
             }
@@ -399,7 +417,9 @@ mod serde_impl {
                 type Value = Permissions;
 
                 fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                    formatter.write_str("\"everything\", or a table with `rules` and `search`")
+                    formatter.write_str(
+                        "\"everything\", or a table with `rules`, `search` and `subagents`",
+                    )
                 }
 
                 fn visit_str<E: Error>(self, word: &str) -> Result<Permissions, E> {
@@ -417,6 +437,8 @@ mod serde_impl {
                         rules: RulesData,
                         #[serde(default)]
                         search: bool,
+                        #[serde(default)]
+                        subagents: bool,
                     }
                     let keys = Keys::deserialize(MapAccessDeserializer::new(map))?;
                     let rules = match keys.rules {
@@ -426,6 +448,7 @@ mod serde_impl {
                     Ok(Permissions::Restricted {
                         rules,
                         search: keys.search,
+                        subagents: keys.subagents,
                     })
                 }
             }
