@@ -197,6 +197,7 @@ Where each event comes from:
   - The domain is compared with the host that the URL names, without its port, without what stands before an `@`, and without a single trailing DNS root dot.
   - No domain covers a URL that holds a backslash, a space of any kind, a control character, multiple `@` in the authority, malformed `[...]` brackets, or trailing double dots, since programs read such URLs in different ways. No domain covers a URL that names no host. Such URLs are covered only by a rule that has no domain, and are asked at least when any rule with a domain denies or asks.
 - **MCP** takes a server, or one tool of it. A rule that names a tool and no server covers that tool of every server.
+  - An MCP action that leaves its server or its tool empty is covered only by a rule that omits that part, and is asked at least when a compatible rule denies or asks.
 - **What decides.** Where several rules cover an action, the strictest decides, whatever their order: deny, then ask, then allow. What no rule covers is asked.
 - **Looking through a folder**, to list it or to search what it holds, is decided by the rules for reading. The rules on what the folder holds count too, when they deny or ask: a folder that holds a denied file may not be searched. An allowed folder in it does not allow the folder above.
 - **A search of the web** is allowed or denied, never asked, since some CLIs cannot ask before one.
@@ -214,7 +215,7 @@ A request names its action in terms that all CLIs share: to read a file (`read`)
 | `command` | `Bash` | A command to run | `run_command` (or kind `execute`) |
 | `fetch` | `WebFetch` | None: it fetches through commands | `read_url`, `read_url_content` (or kind `fetch`) |
 | `search` | `WebSearch` | None: it never asks before a search | `search_web` |
-| `mcp` | A tool named `mcp__<server>__<tool>` | A tool of an MCP server, which Codex asks for as the server would ask its user. The tool is the one of that server whose use has started. | None by its name |
+| `mcp` | A tool named `mcp__<server>__<tool>`, or `ReadMcpResourceTool` (`read_resource`) / `ListMcpResourcesTool` (`list_resources`) when `server` is given | A tool of an MCP server, which Codex asks for as the server would ask its user. The tool is the one of that server whose use has started. | `call_mcp_tool` (`ServerName` and `ToolName`), `read_resource` / `list_resources` (`ServerName`), or a prefixed tool named `mcp__<server>__<tool>`, `mcp:<server>:<tool>`, or `mcp_<server>_<tool>` |
 | `other` | Any other tool, by its name | Input for a program that a command started, as `writeStdin`. Permissions that the agent asks for, as `permissions`. | Any other tool or kind, or a `read`, `search` or change with no location |
 | Allowed by the session itself | `ToolSearch`, `TodoWrite`, `EnterPlanMode`, `ExitPlanMode`, `Skill`, `StructuredOutput`, `Agent`, `TaskStop` | None | `list_permissions`, `update_steps`, `invoke_subagent`, `manage_subagents`, `send_message`, or kind `think` |
 

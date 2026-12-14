@@ -150,15 +150,31 @@ pub(crate) fn action(tool: &str, input: &Value) -> Option<Action> {
         // their turn.
         "ToolSearch" | "TodoWrite" | "EnterPlanMode" | "ExitPlanMode" | "Skill"
         | "StructuredOutput" | "Agent" | "TaskStop" => return None,
+        "ReadMcpResourceTool" | "ListMcpResourcesTool" => {
+            let server = text(input, "server");
+            if server.is_empty() {
+                Action::Other(tool.to_owned())
+            } else {
+                let kind = if tool == "ReadMcpResourceTool" {
+                    "read_resource"
+                } else {
+                    "list_resources"
+                };
+                Action::Mcp {
+                    server: server.to_owned(),
+                    tool: kind.to_owned(),
+                }
+            }
+        }
         tool => match tool
             .strip_prefix("mcp__")
             .and_then(|tool| tool.split_once("__"))
         {
-            Some((server, tool)) => Action::Mcp {
+            Some((server, mcp_tool)) if !server.is_empty() && !mcp_tool.is_empty() => Action::Mcp {
                 server: server.to_owned(),
-                tool: tool.to_owned(),
+                tool: mcp_tool.to_owned(),
             },
-            None => Action::Other(tool.to_owned()),
+            _ => Action::Other(tool.to_owned()),
         },
     })
 }
