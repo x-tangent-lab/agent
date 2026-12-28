@@ -155,7 +155,7 @@ An errand prints what came of it as one line of JSON: `"signed-in"`, `"signed-ou
 - Confine what an allowed command does: it does all it does. That is the job of a sandbox around the program.
 - See what a CLI does without asking:
   - Codex reads and fetches only through commands, so its reads and fetches are asked as commands.
-  - Codex runs a tool of an MCP server that says it only reads without asking, unless its settings set that server to ask.
+  - Codex runs a tool of an MCP server configured outside `conversation.mcp_servers` that says it only reads without asking, unless its settings set `default_tools_approval_mode = "prompt"`. Servers attached via `conversation.mcp_servers` automatically set `default_tools_approval_mode = "prompt"`.
   - Antigravity runs the commands of the hooks that the working folder holds.
 
 ## What it must not know

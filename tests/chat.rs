@@ -1889,8 +1889,8 @@ fn mcp_servers_fork_output_schema_and_antigravity_screen_effort() {
     assert_eq!(
         open_msg["params"]["config"]["mcp_servers"],
         json!({
-            "local": {"command": "npx", "args": ["-y", "srv"], "env": {"K": "V"}},
-            "remote": {"url": "https://example.com/mcp", "http_headers": {"X-Auth": "tok"}}
+            "local": {"command": "npx", "args": ["-y", "srv"], "env": {"K": "V"}, "default_tools_approval_mode": "prompt"},
+            "remote": {"url": "https://example.com/mcp", "http_headers": {"X-Auth": "tok"}, "default_tools_approval_mode": "prompt"}
         })
     );
     let _ = codex.message("go");

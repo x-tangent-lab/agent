@@ -265,6 +265,7 @@ fn open(conversation: &Conversation) -> Value {
                     if !env.is_empty() {
                         map.insert("env".to_owned(), json!(env));
                     }
+                    map.insert("default_tools_approval_mode".to_owned(), json!("prompt"));
                     Value::Object(map)
                 }
                 McpServer::Http { url, headers } => {
@@ -273,6 +274,7 @@ fn open(conversation: &Conversation) -> Value {
                     if !headers.is_empty() {
                         map.insert("http_headers".to_owned(), json!(headers));
                     }
+                    map.insert("default_tools_approval_mode".to_owned(), json!("prompt"));
                     Value::Object(map)
                 }
             };
