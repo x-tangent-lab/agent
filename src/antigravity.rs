@@ -12,7 +12,7 @@ use crate::json::text;
 use crate::{
     Action, Chat, Content, Context, Conversation, Diff, End, Event, Limit, McpServer, Message,
     Needs, Operation, Outcome, Permissions, Plan, Question, QuestionOption, Setup, Step, Usage,
-    step_status,
+    classify_failure, step_status,
 };
 
 /// What its program needs around it.
@@ -78,6 +78,7 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
         mcp_servers,
         subagents: conversation.permissions.subagents(),
         settings,
+        resuming: conversation.resume.is_some(),
         resumed: (!conversation.fork)
             .then(|| conversation.resume.clone())
             .flatten(),
@@ -413,6 +414,8 @@ struct Sessions {
     /// The settings to give the session once it is open: the id of each
     /// option, and its value.
     settings: Vec<(&'static str, String)>,
+    /// Whether this conversation resumes or forks an existing session.
+    resuming: bool,
     /// The id of the conversation that is resumed.
     resumed: Option<String>,
     /// The session, once it is open.
@@ -553,10 +556,11 @@ impl Sessions {
                 events.push(Event::Ended(match text(result, "stopReason") {
                     "end_turn" => End::Done,
                     "cancelled" => End::Interrupted,
-                    reason => End::Failed(reason.to_owned()),
+                    reason => classify_failure(reason.to_owned(), false, false, false),
                 }));
             }
             (Some(sent), Some(error)) => {
+                let is_open = matches!(sent, Sent::Open);
                 match sent {
                     Sent::Prompt => self.ended(events),
                     Sent::Change => {
@@ -574,7 +578,14 @@ impl Sessions {
                     }
                 }
                 let reason = text(error, "message").to_owned();
-                events.push(Event::Ended(End::Failed(reason)));
+                let auth_required = error["code"].as_i64() == Some(-32000)
+                    && reason.to_ascii_lowercase().contains("auth");
+                events.push(Event::Ended(classify_failure(
+                    reason,
+                    is_open && self.resuming,
+                    false,
+                    auth_required,
+                )));
             }
             (None, Some(_)) => events.push(Event::Other(message.clone())),
         }

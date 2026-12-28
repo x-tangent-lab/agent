@@ -271,7 +271,15 @@ fn each_request_of_antigravity_gets_one_answer() {
     read(&mut session, ask_antigravity(json!(9), &all));
     let ended = json!({"jsonrpc": "2.0", "id": turn["id"], "result": {"stopReason": "cancelled"}});
     let (events, _) = read(&mut session, ended);
-    assert_eq!(events, [Event::Ended(End::Interrupted)]);
+    assert_eq!(
+        events,
+        [
+            Event::Cancelled {
+                request: "9".into()
+            },
+            Event::Ended(End::Interrupted),
+        ]
+    );
     assert!(session.answer("9", Decision::Allow).is_empty());
 
     // A request that is not for a permission is refused at once.
@@ -1996,9 +2004,15 @@ fn cancelled_requests_do_not_grant_allow_always() {
     };
     let (events, _) = read(&mut claude, ask("c1"));
     assert_eq!(asks(&events), ["c1"]);
-    let _ = read(
+    let (events, _) = read(
         &mut claude,
         json!({"type": "control_cancel_request", "request_id": "c1"}),
+    );
+    assert_eq!(
+        events,
+        [Event::Cancelled {
+            request: "c1".into()
+        }]
     );
     assert!(claude.answer("c1", Decision::AllowAlways).is_empty());
     // A subsequent identical request must still ask the caller.
@@ -2017,14 +2031,84 @@ fn cancelled_requests_do_not_grant_allow_always() {
     };
     let (events, _) = read(&mut codex, ask_codex(10));
     assert_eq!(asks(&events), ["10"]);
-    let _ = read(
+    let (events, _) = read(
         &mut codex,
         json!({"method": "serverRequest/resolved", "params": {"requestId": 10}}),
+    );
+    assert_eq!(
+        events,
+        [Event::Cancelled {
+            request: "10".into()
+        }]
     );
     assert!(codex.answer("10", Decision::AllowAlways).is_empty());
     let (events, replies) = read(&mut codex, ask_codex(11));
     assert_eq!(asks(&events), ["11"]);
     assert!(replies.is_empty());
+    // Answering a request first means Codex's `serverRequest/resolved` ack
+    // does not emit a spurious `Event::Cancelled`.
+    assert!(!codex.answer("11", Decision::Deny).is_empty());
+    let (events, _) = read(
+        &mut codex,
+        json!({"method": "serverRequest/resolved", "params": {"requestId": 11}}),
+    );
+    assert!(events.is_empty());
+
+    // Turn end dismisses every still-pending permission and question across
+    // all three CLIs in arrival order before `Event::Ended`.
+    let mut claude_end = chat(Cli::ClaudeCode);
+    let _ = claude_end.message("go");
+    let _ = read(&mut claude_end, ask("p1"));
+    let _ = read(
+        &mut claude_end,
+        json!({
+            "type": "control_request",
+            "request_id": "q1",
+            "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [{"id": "a", "question": "Pick?"}]}}
+        }),
+    );
+    let _ = claude_end.interrupt();
+    let (events, _) = read(
+        &mut claude_end,
+        json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "usage": {}}),
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::Cancelled { .. } | Event::Ended(_)))
+            .cloned()
+            .collect::<Vec<_>>(),
+        [
+            Event::Cancelled {
+                request: "p1".into()
+            },
+            Event::Cancelled {
+                request: "q1".into()
+            },
+            Event::Ended(End::Interrupted),
+        ]
+    );
+
+    let mut agy_end = chat(Cli::Antigravity);
+    let _ = open_antigravity(&mut agy_end);
+    let _ = agy_end.message("go");
+    let _ = read(
+        &mut agy_end,
+        ask_antigravity(json!(5), &["allow_once", "reject_once"]),
+    );
+    let (events, _) = read(
+        &mut agy_end,
+        json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "cancelled"}}),
+    );
+    assert_eq!(
+        events,
+        [
+            Event::Cancelled {
+                request: "5".into()
+            },
+            Event::Ended(End::Interrupted),
+        ]
+    );
 
     // MissingHome formats human-readable CLI names.
     assert!(
@@ -2040,6 +2124,129 @@ fn cancelled_requests_do_not_grant_allow_always() {
         }
         .to_string()
         .starts_with("Antigravity needs a home folder")
+    );
+}
+
+/// Missing resumed sessions and expired/missing auth normalize into
+/// `End::SessionNotFound` and `End::AuthRequired` across all three CLIs,
+/// preserving the raw error message for logs while keeping generic failures as
+/// `End::Failed`.
+#[test]
+fn failure_kinds_normalize_session_not_found_and_auth_required_across_clis() {
+    let resumed = Conversation {
+        resume: Some("00000000-0000-4000-8000-000000000000".into()),
+        ..Conversation::default()
+    };
+
+    // Claude Code: missing session (`startup_failure_reason` + `errors[0]`).
+    let mut claude = Session::new(Cli::ClaudeCode, Mode::OneShot, &resumed, Path::new(FOLDER));
+    let (events, _) = read(
+        &mut claude,
+        json!({
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": true,
+            "startup_failure_reason": "resume_target_not_found",
+            "errors": ["No conversation found with session ID: 00000000-0000-4000-8000-000000000000"],
+            "usage": {}
+        }),
+    );
+    assert!(matches!(
+        events.last(),
+        Some(Event::Ended(End::SessionNotFound(msg))) if msg.contains("No conversation found")
+    ));
+
+    // Claude Code: auth required (`api_error: "no_credential"` + assistant auth error).
+    let mut claude_auth = chat(Cli::ClaudeCode);
+    let _ = read(
+        &mut claude_auth,
+        json!({
+            "type": "assistant",
+            "error": "authentication_failed",
+            "api_error": "no_credential",
+            "message": {"content": [{"type": "text", "text": "Not logged in · Please run /login"}]}
+        }),
+    );
+    let (events, _) = read(
+        &mut claude_auth,
+        json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": true,
+            "api_error": "no_credential",
+            "result": "Not logged in · Please run /login",
+            "usage": {}
+        }),
+    );
+    assert!(matches!(
+        events.last(),
+        Some(Event::Ended(End::AuthRequired(msg))) if msg.contains("Not logged in")
+    ));
+
+    // Codex: missing rollout on `thread/resume`.
+    let mut codex = Session::new(Cli::Codex, Mode::Chat, &resumed, Path::new(FOLDER));
+    let _ = codex.opening();
+    let (events, _) = read(
+        &mut codex,
+        json!({"id": 1, "error": {"code": -32600, "message": "no rollout found for thread id 00000000-0000-4000-8000-000000000000"}}),
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [Event::Ended(End::SessionNotFound(msg))] if msg.contains("no rollout found")
+    ));
+
+    // Codex: unauthorized turn error (`codexErrorInfo: "unauthorized"`).
+    let mut codex_auth = chat(Cli::Codex);
+    let _ = codex_auth.opening();
+    let _ = read(
+        &mut codex_auth,
+        json!({"id": 1, "result": {"thread": {"id": "t1"}}}),
+    );
+    let (events, _) = read(
+        &mut codex_auth,
+        json!({
+            "method": "turn/completed",
+            "params": {"turn": {"id": "u1", "status": "failed", "error": {"message": "401 Unauthorized", "codexErrorInfo": "unauthorized"}}}
+        }),
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [Event::Ended(End::AuthRequired(msg))] if msg == "401 Unauthorized"
+    ));
+
+    // Antigravity: missing session on `session/resume`.
+    let mut agy = Session::new(Cli::Antigravity, Mode::Chat, &resumed, Path::new(FOLDER));
+    let _ = agy.opening();
+    let (events, _) = read(
+        &mut agy,
+        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "Failed to read session 00000000-0000-4000-8000-000000000000; retry, or load it with session/load"}}),
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [Event::Ended(End::SessionNotFound(msg))] if msg.contains("Failed to read session")
+    ));
+
+    // Antigravity: auth required on `session/new` (`code: -32000`).
+    let mut agy_auth = chat(Cli::Antigravity);
+    let _ = agy_auth.opening();
+    let (events, _) = read(
+        &mut agy_auth,
+        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "Authentication required"}}),
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [Event::Ended(End::AuthRequired(msg))] if msg == "Authentication required"
+    ));
+
+    // Generic failures stay `End::Failed`.
+    let mut claude_other = chat(Cli::ClaudeCode);
+    let (events, _) = read(
+        &mut claude_other,
+        json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "result": "model overloaded", "usage": {}}),
+    );
+    assert_eq!(
+        events.last(),
+        Some(&Event::Ended(End::Failed("model overloaded".into())))
     );
 }
 

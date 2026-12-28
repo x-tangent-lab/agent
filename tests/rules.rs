@@ -552,6 +552,11 @@ fn public_types_round_trip_through_pure_serde() {
     for event in [
         Event::TextDelta("he".into()),
         Event::ThinkingDelta("hm".into()),
+        Event::Cancelled {
+            request: "p1".into(),
+        },
+        Event::Ended(agent::End::SessionNotFound("missing".into())),
+        Event::Ended(agent::End::AuthRequired("sign in".into())),
         Event::Context(agent::Context {
             used: 4_000,
             size: 200_000,

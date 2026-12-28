@@ -400,6 +400,10 @@ pub enum Event {
         id: String,
         questions: Vec<Question>,
     },
+    /// A pending permission or question request was cancelled by the CLI
+    /// (mid-turn, on interrupt, or when its turn ended) and no longer waits
+    /// for an answer or reply.
+    Cancelled { request: String },
     /// The tokens that the conversation used so far, from its start,
     /// earlier runs of its program included.
     Usage(Usage),
@@ -487,8 +491,50 @@ pub enum End {
     Done,
     /// The caller interrupted it.
     Interrupted,
+    /// The resumed or forked conversation id was not found by the CLI.
+    SessionNotFound(String),
+    /// Authentication is missing or expired and the user must sign in.
+    AuthRequired(String),
     /// It failed, for this reason.
     Failed(String),
+}
+
+/// Classifies a CLI failure reason into [`End::SessionNotFound`],
+/// [`End::AuthRequired`], or [`End::Failed`], preserving the raw text.
+pub(crate) fn classify_failure(
+    reason: String,
+    resumed: bool,
+    session_not_found: bool,
+    auth_required: bool,
+) -> End {
+    let lower = reason.to_ascii_lowercase();
+    let missing_session = session_not_found
+        || lower.contains("no conversation found with session id")
+        || lower.contains("no rollout found for thread")
+        || lower.contains("thread not found")
+        || lower.contains("session not found")
+        || lower.contains("conversation not found")
+        || (resumed && lower.contains("failed to read session"));
+    if missing_session {
+        return End::SessionNotFound(reason);
+    }
+    let needs_auth = auth_required
+        || lower.contains("not logged in")
+        || lower.contains("please run /login")
+        || lower.contains("authentication required")
+        || lower.contains("authentication failed")
+        || lower.contains("authentication_failed")
+        || lower.contains("please sign in")
+        || lower.contains("unauthenticated")
+        || lower.contains("unauthorized")
+        || lower.contains("invalid api key")
+        || lower.contains("oauth token has expired")
+        || lower.contains("token expired")
+        || lower.contains("no credential");
+    if needs_auth {
+        return End::AuthRequired(reason);
+    }
+    End::Failed(reason)
 }
 
 /// The tokens that a conversation used.
@@ -621,6 +667,9 @@ pub struct Session {
     asked: HashMap<String, Action>,
     /// The ids of question requests waiting for the caller's reply.
     questions: HashSet<String>,
+    /// Arrival order of pending permission and question ids for deterministic
+    /// cancellation events on turn end.
+    pending_order: Vec<String>,
     /// Whether the caller has nothing more to write in a one-shot run.
     done_writing: bool,
     /// The start of a line whose end has not come yet.
@@ -706,6 +755,7 @@ impl Session {
             allowed: Vec::new(),
             asked: HashMap::new(),
             questions: HashSet::new(),
+            pending_order: Vec::new(),
             done_writing: false,
             unread: Vec::new(),
             conversation: None,
@@ -762,6 +812,7 @@ impl Session {
         let Some(action) = self.asked.remove(request) else {
             return Vec::new();
         };
+        self.pending_order.retain(|id| id != request);
         // An action that names nothing would stand for all of its kind.
         if decision == Decision::AllowAlways && action.named() {
             self.allowed.push(action);
@@ -781,6 +832,7 @@ impl Session {
         if !self.questions.remove(request) {
             return Vec::new();
         }
+        self.pending_order.retain(|id| id != request);
         lines(&self.chat.reply(request, answers))
     }
 
@@ -829,7 +881,8 @@ impl Session {
         // What was kept holds no end of line: the search starts after it.
         let mut searched = self.unread.len();
         self.unread.extend_from_slice(bytes);
-        let (mut events, mut replies, mut cancelled) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut events, mut replies) = (Vec::new(), Vec::new());
+        let (mut line_events, mut line_cancelled) = (Vec::new(), Vec::new());
         let mut start = 0;
         while let Some(length) = self.unread[searched..]
             .iter()
@@ -842,9 +895,95 @@ impl Session {
                 continue;
             }
             match serde_json::from_slice::<Value>(line) {
-                Ok(message) => self
-                    .chat
-                    .read(&message, &mut events, &mut replies, &mut cancelled),
+                Ok(message) => {
+                    line_events.clear();
+                    line_cancelled.clear();
+                    self.chat.read(
+                        &message,
+                        &mut line_events,
+                        &mut replies,
+                        &mut line_cancelled,
+                    );
+                    for event in line_events.drain(..) {
+                        match event {
+                            Event::TextDelta(_) | Event::ThinkingDelta(_)
+                                if self.stream == Stream::Blocks => {}
+                            Event::Text(_) | Event::Thinking(_)
+                                if self.stream == Stream::Deltas => {}
+                            Event::Usage(usage) => {
+                                self.used = match self.chat.counts_turns() {
+                                    true => self.used.added(usage),
+                                    false => usage,
+                                };
+                                events.push(Event::Usage(self.used));
+                            }
+                            Event::Permission {
+                                id,
+                                action,
+                                tool,
+                                input,
+                            } => {
+                                let ruling = match self.permissions.decide(&action, &self.folder) {
+                                    _ if self.allowed.contains(&action) => Ruling::Allow,
+                                    // Nobody answers a one-shot run.
+                                    Ruling::Ask if self.mode == Mode::OneShot => Ruling::Deny,
+                                    ruling => ruling,
+                                };
+                                if ruling == Ruling::Ask {
+                                    self.asked.insert(id.clone(), action.clone());
+                                    self.pending_order.push(id.clone());
+                                    events.push(Event::Permission {
+                                        id,
+                                        action,
+                                        tool,
+                                        input,
+                                    });
+                                } else {
+                                    replies.extend(self.chat.answer(&id, ruling == Ruling::Allow));
+                                }
+                            }
+                            Event::Question { id, questions } => {
+                                if self.mode == Mode::OneShot {
+                                    replies.extend(self.chat.reply(&id, None));
+                                } else {
+                                    self.questions.insert(id.clone());
+                                    self.pending_order.push(id.clone());
+                                    events.push(Event::Question { id, questions });
+                                }
+                            }
+                            Event::Ended(end) => {
+                                self.done_writing |= self.mode == Mode::OneShot;
+                                // The program no longer waits for the answers it asked for
+                                // during the turn; emit unified cancellation events first.
+                                for id in self.pending_order.drain(..) {
+                                    if self.asked.remove(&id).is_some()
+                                        || self.questions.remove(&id)
+                                    {
+                                        events.push(Event::Cancelled { request: id });
+                                    }
+                                }
+                                self.asked.clear();
+                                self.questions.clear();
+                                events.push(Event::Ended(end));
+                            }
+                            Event::Conversation(id)
+                                if id.is_empty() || self.conversation.as_ref() == Some(&id) => {}
+                            Event::Conversation(id) => {
+                                self.conversation = Some(id.clone());
+                                events.push(Event::Conversation(id));
+                            }
+                            other => events.push(other),
+                        }
+                    }
+                    for id in line_cancelled.drain(..) {
+                        let was_pending =
+                            self.asked.remove(&id).is_some() || self.questions.remove(&id);
+                        if was_pending {
+                            self.pending_order.retain(|pending| pending != &id);
+                            events.push(Event::Cancelled { request: id });
+                        }
+                    }
+                }
                 Err(_) => {
                     let line = String::from_utf8_lossy(line).into_owned();
                     events.push(Event::Other(Value::String(line)));
@@ -852,61 +991,6 @@ impl Session {
             }
         }
         self.unread.drain(..start);
-        events.retain_mut(|event| match event {
-            Event::TextDelta(_) | Event::ThinkingDelta(_) => self.stream != Stream::Blocks,
-            Event::Text(_) | Event::Thinking(_) => self.stream != Stream::Deltas,
-            Event::Usage(usage) => {
-                self.used = match self.chat.counts_turns() {
-                    true => self.used.added(*usage),
-                    false => *usage,
-                };
-                *usage = self.used;
-                true
-            }
-            Event::Permission { id, action, .. } => {
-                let ruling = match self.permissions.decide(action, &self.folder) {
-                    _ if self.allowed.contains(action) => Ruling::Allow,
-                    // Nobody answers a one-shot run.
-                    Ruling::Ask if self.mode == Mode::OneShot => Ruling::Deny,
-                    ruling => ruling,
-                };
-                if ruling == Ruling::Ask {
-                    self.asked.insert(id.clone(), action.clone());
-                } else {
-                    replies.extend(self.chat.answer(id, ruling == Ruling::Allow));
-                }
-                ruling == Ruling::Ask
-            }
-            Event::Question { id, .. } => {
-                if self.mode == Mode::OneShot {
-                    replies.extend(self.chat.reply(id, None));
-                    false
-                } else {
-                    self.questions.insert(id.clone());
-                    true
-                }
-            }
-            Event::Ended(_) => {
-                self.done_writing |= self.mode == Mode::OneShot;
-                // The program no longer waits for the answers it asked for
-                // during the turn.
-                self.asked.clear();
-                self.questions.clear();
-                true
-            }
-            Event::Conversation(id) if id.is_empty() || self.conversation.as_ref() == Some(id) => {
-                false
-            }
-            Event::Conversation(id) => {
-                self.conversation = Some(id.clone());
-                true
-            }
-            _ => true,
-        });
-        for id in &cancelled {
-            self.asked.remove(id);
-            self.questions.remove(id);
-        }
         Reading {
             events,
             reply: lines(&replies),

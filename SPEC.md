@@ -132,10 +132,11 @@ What a program says comes as events that all CLIs share. In the command each is 
 - `tool-result` says that the use of a tool ended. It holds the `id` of its call, which came before, its `output` as text, and whether it `failed`.
 - `permission` says that the agent asks whether it may do something that the rules ask for, and waits. It holds an `id`, the `action` in the terms that all CLIs share, and the `tool` and its `input` as the CLI names them, to show.
 - `question` says that the agent asks the caller one or more structured questions and waits for `Session::reply` (or `Request::Reply`) with that `id`. Each question holds its `id`, optional `header`, `prompt`, selectable `options`, `multi_select`, and `secret`. In a one-shot run, or after the speaker leaves, questions are declined automatically.
+- `cancelled` says that a pending `permission` or `question` request with this `request` id was cancelled by the CLI (mid-turn, on interrupt, or right before `ended`) and no longer waits for an answer or reply.
 - `usage` is the tokens that the conversation used so far.
 - `context` is the current occupancy of the model's context window: `used` tokens out of `size` total tokens.
 - `plan` is the agent's current plan or checklist of steps, with optional `explanation` and each step's `description` and `status` (`pending`, `in-progress`, `done`, `skipped`, `failed`).
-- `ended` says that the turn is over: `done`, `interrupted`, or `failed` with the reason.
+- `ended` says that the turn is over: `done`, `interrupted`, `session-not-found`, `auth-required`, or `failed`, each failure variant carrying the raw reason text.
 - `other` is a message that has no meaning in these terms, as the program wrote it.
 
 Where each event comes from:
@@ -149,12 +150,15 @@ Where each event comes from:
 | `tool-result` | Each `tool_result` block. The output is its text, or the texts of its blocks, one per line. It failed when the block says it is an error. | Such an item once it is complete. The output is what the command wrote, or else the message of the error, or else the result as JSON. It failed when its status is not `completed` or its exit code is not 0. | An update of a tool use whose status is `completed` or `failed`. The output is the non-empty texts it shows, one per line, or else the output it kept. It failed when the status is `failed`. |
 | `permission` | A `can_use_tool` request (other than `AskUserQuestion`). The id is the one of the request, the tool is the name of the tool, and the input is the one of the tool. | A request for an approval. The id is the one of the request, as text. The tool is `commandExecution`, `fileChange`, `permissions` or `mcpToolCall`, and the input is what the request holds. | `session/request_permission`. The id is the one of the request, as text. The tool and the input are named as for a tool call. |
 | `question` | A `can_use_tool` request for `AskUserQuestion`; replies return `allow` with `updatedInput.answers`, declines return `deny` | `item/tool/requestUserInput` server request; replies return `{"answers":{...}}` | `session/ask_question`, `session/request_user_input`, or `elicitation/create` JSON-RPC requests |
+| `cancelled` | `control_cancel_request` for a pending permission or question, or any still-pending request when the turn ends | `serverRequest/resolved` for a still-pending permission or question, or any still-pending request when the turn ends | Any still-pending permission or question when the turn ends or is cancelled |
 | `context` | `result` `modelUsage.<model>.contextWindow` (`size`) and last `usage.iterations` input+cache token sum (`used`) | `thread/tokenUsage/updated` `modelContextWindow` (`size`) and `last.inputTokens` (`used`) | `session/update` `usage_update` (`used` and `size`) |
 | `plan` | `TodoWrite` tool call `todos` | `turn/plan/updated` notification | ACP `plan` update or `update_steps` tool call |
 | `usage` then `ended` | Its `result` message gives `usage`, `context` (when present), and `ended` | `thread/tokenUsage/updated` gives `usage` and `context`. `turn/completed` ends the turn. | The answer to the prompt gives `usage`, when it has one, then `ended` |
 | `done` | The result says it succeeded | The status of the turn is `completed` | The reason to stop is `end_turn` |
 | `interrupted` | The result says it did not succeed, and the caller interrupted the turn | The status of the turn is `interrupted` | The reason to stop is `cancelled` |
-| `failed` | Any other result. The reason is its `result`, or else its `subtype`. | Any other status, with the message of the error of the turn. Or a request of the session that Codex refused, with its message. | Any other reason to stop, which is the reason given. Or a request of the session that Antigravity refused, with its message. |
+| `session-not-found` | `startup_failure_reason: "resume_target_not_found"` or missing-session error text | `thread/resume` or `thread/fork` error reporting no rollout / missing thread | `session/resume` or `session/fork` error reporting failed to read / missing session |
+| `auth-required` | `api_error: "no_credential"`, `error: "authentication_failed"`, HTTP 401, or login-required text | `codexErrorInfo: "unauthorized"`, HTTP 401, or authentication-required text | JSON-RPC `-32000` authentication error or authentication/sign-in text |
+| `failed` | Any other error result. The reason is `result`, then `errors[0]`, then `subtype`. | Any other error status or refused request, with its message. | Any other stop reason or refused request, with its message. |
 
 - Antigravity sends what it writes and what it thinks in pieces, and marks no end. Complete blocks are flushed before whatever comes next: thinking after text, text after thinking, a tool call, a context or plan update, a request for a permission or question, or the end of the turn.
 - Codex tells the caller's own message back. It gives no event.
@@ -394,7 +398,7 @@ A program that uses the crate can:
 - Ask a session for the arguments (`Session::arguments`), the files of the home folder (`Session::files`), the opening (`Session::opening`), the bytes of a plain-text message (`Session::message`) or multimodal message (`Session::send` with `Message` and `Content::{Text, Image}`), the bytes of the answer to a permission request with a `Decision` (`Session::answer`), the bytes of a reply to a question (`Session::reply`), mid-chat model or effort switches (`Session::set_model`, `Session::set_effort`), and the bytes of an interrupt (`Session::interrupt`).
 - Give a session what the program wrote (`Session::read`), and get a `Reading`: its `events`, and the `reply` to write back.
 - Ask a session whether a one-shot run has nothing more to write (`Session::done_writing`), and whether a chat has work that is not over (`Session::busy`).
-- Read what the program says as an `Event`: `Conversation`, `Text`, `TextDelta`, `Thinking`, `ThinkingDelta`, `ToolCall` (with unified `Action` and `Diff`s), `ToolResult`, `Permission`, `Question` (`Question` and `QuestionOption`), `Usage`, `Context`, `Plan` (`Step` and `StepStatus`), `Ended` with an `End` (`Done`, `Interrupted` or `Failed`), or `Other`.
+- Read what the program says as an `Event`: `Conversation`, `Text`, `TextDelta`, `Thinking`, `ThinkingDelta`, `ToolCall` (with unified `Action` and `Diff`s), `ToolResult`, `Permission`, `Question` (`Question` and `QuestionOption`), `Cancelled`, `Usage`, `Context`, `Plan` (`Step` and `StepStatus`), `Ended` with an `End` (`Done`, `Interrupted`, `SessionNotFound`, `AuthRequired`, or `Failed`), or `Other`.
 - Answer a request with a `Decision`: `Allow`, `AllowAlways` or `Deny`.
 - Discover available models and effort levels at the first level with `Models` (`Models::new`, `arguments`, `opening`, `read`, `done_writing`, `outcome` returning `Vec<ModelInfo>`) or through a run (`Run::models`).
 - Manage saved sessions through `Run::sessions`, `Run::session_read`, `Run::session_fork`, `Run::session_delete`, and `Run::session_files` (`SessionInfo`, `Transcript`, `Turn`, `SessionFiles`), as well as the sans-I/O helpers `validate_session_id`, `session_files`, and per-CLI list/transcript parsers (`parse_claude_transcript`, `parse_codex_list`, `parse_codex_transcript`, `parse_antigravity_list`, `parse_antigravity_load`).
@@ -480,10 +484,11 @@ The description:
 | `{"tool-result":{"id":"t1","output":"…","failed":false}}` | The use of that tool ended. |
 | `{"permission":{"id":"p1","action":{"command":"rm -r build"},"tool":"Bash","input":{…}}}` | The agent asks whether it may do something, and waits. The action is one of `read`, `look`, `write`, `command`, `fetch`, `mcp` and `other`. |
 | `{"question":{"id":"q1","questions":[{…}]}}` | The agent asks the caller one or more structured questions and waits for a reply. |
+| `{"cancelled":{"request":"p1"}}` | A pending permission or question request was cancelled by the CLI and no longer waits for a reply. |
 | `{"usage":{"input":12,"cached":0,"stored":0,"output":3}}` | The tokens that the conversation used so far, from its start. |
 | `{"context":{"used":9341,"size":258400}}` | Current occupancy of the model's context window. |
 | `{"plan":{"steps":[{"description":"Run tests","status":"in-progress"}]}}` | The agent's current plan or checklist of steps. |
-| `{"ended":"done"}` | The turn is over. It is `"interrupted"` after an interrupt, and `{"failed":"…"}` with the reason when it failed. |
+| `{"ended":"done"}` | The turn is over: `"done"`, `"interrupted"`, `{"session-not-found":"…"}`, `{"auth-required":"…"}`, or `{"failed":"…"}`. |
 | `{"other":…}` | A message that has no meaning in these terms, as the program wrote it. |
 
 In a chat, `agent run` reads what to ask of the agent on its input, one line of JSON for each request:
