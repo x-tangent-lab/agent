@@ -6,6 +6,7 @@
 //! program that writes before it reads, or that never reads, holds nothing
 //! up.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::io::Write;
@@ -139,6 +140,8 @@ pub struct Running {
     stop: Option<os::Stop>,
     /// The thread that carries the run.
     carrier: Option<JoinHandle<io::Result<ExitStatus>>>,
+    /// Temporary prompt file owned for the lifetime of the child process.
+    _prompt_file: Option<TempFile>,
 }
 
 impl Run {
@@ -171,7 +174,8 @@ impl Run {
             .cwd
             .as_ref()
             .map_or_else(|| here.clone(), |cwd| here.join(cwd));
-        let mut session = Session::new(self.cli, mode, &self.conversation, &folder);
+        let (conversation, prompt_file) = self.spill_claude_instructions()?;
+        let mut session = Session::new(self.cli, mode, &conversation, &folder);
         if !session.files().is_empty() {
             let Some(home) = &self.home else {
                 return Err(Error::MissingHome { cli: self.cli });
@@ -188,6 +192,12 @@ impl Run {
             unwritten.extend(session.message(prompt));
         }
         let mut program = self.command(session.arguments());
+        if let Some(file) = &prompt_file {
+            program.arg(format!(
+                "--append-system-prompt-file={}",
+                file.path.display()
+            ));
+        }
         program.args(&self.arguments);
         let (wake, stop, carrier) = os::start_session(
             program,
@@ -202,6 +212,7 @@ impl Run {
             events: told,
             stop: Some(stop),
             carrier: Some(carrier),
+            _prompt_file: prompt_file,
         };
         Ok((speaker, running))
     }
@@ -243,9 +254,32 @@ impl Run {
     /// the terminal serves: what it starts there is the person's. Its
     /// prompt does not count.
     pub fn terminal(&self) -> Result<ExitStatus, Error> {
-        let arguments = self.cli.screen(&self.conversation)?;
+        let (conversation, _prompt_file) = self.spill_claude_instructions()?;
+        let arguments = self.cli.screen(&conversation)?;
         let mut program = self.command(arguments);
+        if let Some(file) = &_prompt_file {
+            program.arg(format!(
+                "--append-system-prompt-file={}",
+                file.path.display()
+            ));
+        }
         Ok(program.args(&self.arguments).status()?)
+    }
+
+    /// For Claude Code with large `instructions`, spills the prompt to a
+    /// private temporary file passed via `--append-system-prompt-file` so the
+    /// spawn stays well below Linux's 128 KiB `MAX_ARG_STRLEN` limit.
+    fn spill_claude_instructions(&self) -> io::Result<(Cow<'_, Conversation>, Option<TempFile>)> {
+        if self.cli == Cli::ClaudeCode
+            && let Some(instructions) = &self.conversation.instructions
+            && instructions.len() > crate::claude::INLINE_INSTRUCTIONS_LIMIT
+        {
+            let file = TempFile::write("agent-instructions", instructions.as_bytes())?;
+            let mut trimmed = self.conversation.clone();
+            trimmed.instructions = None;
+            return Ok((Cow::Owned(trimmed), Some(file)));
+        }
+        Ok((Cow::Borrowed(&self.conversation), None))
     }
 
     /// Starts an errand on the account of the home folder of the run, with
@@ -655,6 +689,49 @@ fn acp_rpc(method: &str, params: Value) -> Vec<Value> {
         }),
         json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
     ]
+}
+
+/// A private temporary file removed automatically when dropped.
+#[derive(Debug)]
+struct TempFile {
+    path: PathBuf,
+}
+
+impl TempFile {
+    fn write(prefix: &str, content: &[u8]) -> io::Result<Self> {
+        let dir = env::temp_dir();
+        let pid = std::process::id();
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("{prefix}-{pid}-{seq}.txt"));
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
+                Ok(mut file) => {
+                    if let Err(error) = file.write_all(content).and_then(|()| file.flush()) {
+                        drop(file);
+                        let _ = fs::remove_file(&path);
+                        return Err(error);
+                    }
+                    return Ok(Self { path });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 /// Writes `content` to `path` atomically by creating a unique temporary file
