@@ -6,7 +6,7 @@
 //! program that writes before it reads, or that never reads, holds nothing
 //! up.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
@@ -364,10 +364,35 @@ impl Run {
         match self.cli {
             Cli::ClaudeCode => sessions::claude_list(&self.require_home()?),
             Cli::Codex => {
-                let opening =
-                    codex_rpc(json!({"id": 1, "method": "thread/list", "params": {"limit": 100}}));
-                let (response, _) = self.run_rpc(&["app-server"], &opening, 1)?;
-                parse_codex_list(&response)
+                let mut all = Vec::new();
+                let mut seen_ids = HashSet::new();
+                let mut seen_cursors = HashSet::new();
+                let mut cursor: Option<String> = None;
+                loop {
+                    let mut params = json!({"limit": 100});
+                    if let Some(c) = &cursor {
+                        params["cursor"] = json!(c);
+                    }
+                    let opening =
+                        codex_rpc(json!({"id": 1, "method": "thread/list", "params": params}));
+                    let (response, _) = self.run_rpc(&["app-server"], &opening, 1)?;
+                    for info in parse_codex_list(&response)? {
+                        if seen_ids.insert(info.id.clone()) {
+                            all.push(info);
+                        }
+                    }
+                    let next = response["result"]["nextCursor"]
+                        .as_str()
+                        .filter(|c| !c.is_empty())
+                        .map(str::to_owned);
+                    match next {
+                        Some(next_cursor) if seen_cursors.insert(next_cursor.clone()) => {
+                            cursor = Some(next_cursor);
+                        }
+                        _ => break,
+                    }
+                }
+                Ok(all)
             }
             Cli::Antigravity => {
                 let opening = acp_rpc("session/list", json!({}));

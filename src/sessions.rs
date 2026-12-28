@@ -4,6 +4,8 @@
 
 use std::collections::HashSet;
 use std::fs;
+#[cfg(feature = "run")]
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -117,15 +119,15 @@ pub fn session_files(cli: Cli, home: &Path, id: &str) -> Result<SessionFiles, Er
             if let Ok(entries) = fs::read_dir(&projects) {
                 for project in entries.flatten() {
                     let dir = project.path();
-                    if !dir.is_dir() {
+                    if !is_real_dir(&dir) {
                         continue;
                     }
                     let jsonl = dir.join(format!("{id}.jsonl"));
-                    if jsonl.exists() {
+                    if is_real_file(&jsonl) {
                         paths.push(jsonl);
                     }
                     let sub = dir.join(id);
-                    if sub.exists() {
+                    if is_real_entry(&sub) {
                         paths.push(sub);
                     }
                 }
@@ -136,7 +138,7 @@ pub fn session_files(cli: Cli, home: &Path, id: &str) -> Result<SessionFiles, Er
                 format!(".claude/sessions/{id}.json"),
             ] {
                 let candidate = home.join(rel);
-                if candidate.exists() {
+                if is_real_entry(&candidate) {
                     paths.push(candidate);
                 }
             }
@@ -153,21 +155,25 @@ pub fn session_files(cli: Cli, home: &Path, id: &str) -> Result<SessionFiles, Er
             let conv = home.join(".gemini/antigravity-cli/conversations");
             for suffix in ["db", "db-wal", "db-shm", "pb"] {
                 let candidate = conv.join(format!("{id}.{suffix}"));
-                if candidate.exists() {
+                if is_real_file(&candidate) {
                     paths.push(candidate);
                 }
             }
             let brain = home.join(".gemini/antigravity-cli/brain").join(id);
-            if brain.exists() {
+            if is_real_entry(&brain) {
                 paths.push(brain);
             }
             let annotations = home.join(".gemini/antigravity-cli/annotations");
             if let Ok(entries) = fs::read_dir(&annotations) {
                 for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !is_real_entry(&path) {
+                        continue;
+                    }
                     let name = entry.file_name();
                     let name = name.to_string_lossy();
                     if name == id || name.starts_with(&format!("{id}.")) {
-                        paths.push(entry.path());
+                        paths.push(path);
                     }
                 }
             }
@@ -183,7 +189,9 @@ pub fn session_files(cli: Cli, home: &Path, id: &str) -> Result<SessionFiles, Er
     })
 }
 
-/// Lists Claude Code sessions directly from `<home>/.claude/projects/*/*.jsonl`.
+/// Lists Claude Code sessions directly from `<home>/.claude/projects/*/*.jsonl`,
+/// streaming each file line-by-line to extract metadata without materializing
+/// full transcripts.
 #[cfg(feature = "run")]
 pub(crate) fn claude_list(home: &Path) -> Result<Vec<SessionInfo>, Error> {
     let projects = home.join(".claude/projects");
@@ -193,7 +201,7 @@ pub(crate) fn claude_list(home: &Path) -> Result<Vec<SessionInfo>, Error> {
     let mut list = Vec::new();
     for project in project_dirs.flatten() {
         let dir = project.path();
-        if !dir.is_dir() {
+        if !is_real_dir(&dir) {
             continue;
         }
         let Ok(files) = fs::read_dir(&dir) else {
@@ -201,7 +209,7 @@ pub(crate) fn claude_list(home: &Path) -> Result<Vec<SessionInfo>, Error> {
         };
         for file in files.flatten() {
             let path = file.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") || !path.is_file() {
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") || !is_real_file(&path) {
                 continue;
             }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -210,14 +218,12 @@ pub(crate) fn claude_list(home: &Path) -> Result<Vec<SessionInfo>, Error> {
             if validate_session_id(stem).is_err() {
                 continue;
             }
-            let Ok(contents) = fs::read_to_string(&path) else {
-                continue;
-            };
             let size = session_files(Cli::ClaudeCode, home, stem)
                 .ok()
                 .map(|f| f.size_bytes);
-            let transcript = parse_claude_transcript(stem, &contents, size);
-            list.push(transcript.info);
+            if let Ok(info) = read_claude_session_info(stem, &path, size) {
+                list.push(info);
+            }
         }
     }
     list.sort_by(|a, b| {
@@ -226,6 +232,92 @@ pub(crate) fn claude_list(home: &Path) -> Result<Vec<SessionInfo>, Error> {
             .then_with(|| a.id.cmp(&b.id))
     });
     Ok(list)
+}
+
+/// Streams a Claude Code `.jsonl` file to extract only [`SessionInfo`]
+/// metadata without retaining turns, events, diffs, or image payloads.
+#[cfg(feature = "run")]
+fn read_claude_session_info(
+    id: &str,
+    path: &Path,
+    size_bytes: Option<u64>,
+) -> std::io::Result<SessionInfo> {
+    let mut reader = BufReader::new(fs::File::open(path)?);
+    let mut line = Vec::new();
+    let mut cwd: Option<PathBuf> = None;
+    let mut title: Option<String> = None;
+    let mut created_at: Option<u64> = None;
+    let mut updated_at: Option<u64> = None;
+
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let Ok(record) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        if cwd.is_none()
+            && let Some(dir) = record["cwd"].as_str().filter(|s| !s.is_empty())
+        {
+            cwd = Some(PathBuf::from(dir));
+        }
+        if let Some(ts) = record["timestamp"].as_str().and_then(seconds) {
+            created_at = Some(created_at.map_or(ts, |prev| prev.min(ts)));
+            updated_at = Some(updated_at.map_or(ts, |prev| prev.max(ts)));
+        }
+        match text(&record, "type") {
+            "summary" => {
+                if let Some(s) = record["summary"].as_str().filter(|s| !s.is_empty()) {
+                    title = Some(s.to_owned());
+                }
+            }
+            "user" if title.is_none() && !record["isMeta"].as_bool().unwrap_or(false) => {
+                title = first_user_title(&record["message"]["content"]);
+            }
+            _ => {}
+        }
+    }
+
+    Ok(SessionInfo {
+        id: id.to_owned(),
+        title,
+        cwd,
+        created_at,
+        updated_at,
+        size_bytes,
+    })
+}
+
+#[cfg(feature = "run")]
+fn first_user_title(content: &Value) -> Option<String> {
+    match content {
+        Value::String(s) if !s.is_empty() => snippet(s),
+        Value::Array(blocks) => {
+            for block in blocks {
+                match text(block, "type") {
+                    "text" => {
+                        let t = text(block, "text");
+                        if !t.is_empty() {
+                            return snippet(t);
+                        }
+                    }
+                    "image" => {
+                        let src = &block["source"];
+                        if !text(src, "data").is_empty() && !text(src, "media_type").is_empty() {
+                            return None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// Reads a saved Claude Code session transcript from disk.
@@ -275,7 +367,7 @@ pub(crate) fn claude_fork(home: &Path, id: &str) -> Result<String, Error> {
     }
     fs::write(parent.join(format!("{new_id}.jsonl")), rewritten)?;
     let sub = parent.join(id);
-    if sub.is_dir() {
+    if is_real_dir(&sub) {
         copy_dir_all(&sub, &parent.join(&new_id))?;
     }
     Ok(new_id)
@@ -289,9 +381,12 @@ pub(crate) fn claude_delete(home: &Path, id: &str) -> Result<SessionFiles, Error
         return Err(Error::ErrandFailed(format!("session not found: {id}")));
     }
     for path in &files.paths {
-        if path.is_dir() {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if meta.is_dir() {
             fs::remove_dir_all(path)?;
-        } else if path.exists() {
+        } else if meta.is_file() {
             fs::remove_file(path)?;
         }
     }
@@ -816,32 +911,53 @@ fn snippet(text: &str) -> Option<String> {
     Some(out)
 }
 
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+fn is_real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+fn is_real_entry(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_symlink())
+}
+
 #[cfg(feature = "run")]
 fn find_claude_jsonl(home: &Path, id: &str) -> Option<PathBuf> {
     let projects = home.join(".claude/projects");
     let entries = fs::read_dir(&projects).ok()?;
     for entry in entries.flatten() {
         let dir = entry.path();
-        if !dir.is_dir() {
+        if !is_real_dir(&dir) {
             continue;
         }
         let candidate = dir.join(format!("{id}.jsonl"));
-        if candidate.is_file() {
+        if is_real_file(&candidate) {
             return Some(candidate);
         }
     }
     None
 }
 
-fn collect_matching_files(dir: &Path, needle: &str, out: &mut Vec<PathBuf>) {
+fn matches_codex_session(file_name: &str, id: &str) -> bool {
+    let stem = file_name.strip_suffix(".jsonl").unwrap_or(file_name);
+    stem == id || stem.ends_with(&format!("-{id}"))
+}
+
+fn collect_matching_files(dir: &Path, id: &str, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            collect_matching_files(&path, needle, out);
-        } else if entry.file_name().to_string_lossy().contains(needle) {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_matching_files(&path, id, out);
+        } else if meta.is_file() && matches_codex_session(&entry.file_name().to_string_lossy(), id)
+        {
             out.push(path);
         }
     }
@@ -868,11 +984,13 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
         let target = dst.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_dir_all(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), target)?;
+        if meta.is_dir() {
+            copy_dir_all(&path, &target)?;
+        } else if meta.is_file() {
+            fs::copy(&path, target)?;
         }
     }
     Ok(())
