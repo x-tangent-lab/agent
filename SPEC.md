@@ -2,7 +2,7 @@
 
 Speak to the CLI of a coding agent through one interface, whichever CLI it is: Claude Code, Codex, or Antigravity. Each CLI is used through an interface that it has for programs, so that its binary can be swapped for another version.
 
-This describes the crate as it is on `main` on 6 December 2026.
+This describes the crate as it is on `main` on 28 December 2026.
 
 ## Scope
 
@@ -385,26 +385,29 @@ At the second level, a run does the errand:
 A program that uses the crate can:
 
 - Choose a CLI, as a `Cli`: `ClaudeCode`, `Codex` or `Antigravity`.
-- Ask a CLI for the name of its program as its makers install it (`Cli::program`), for the arguments of its screen for a conversation (`Cli::screen`), and for what its program needs around it (`Cli::needs`). That is a `Needs`, which holds `destinations`, `login`, `conversations`, `no_update` and `elsewhere`.
-- Say what a conversation is opened with, as a `Conversation`: the id to resume, the instructions, the model, the effort, the `Permissions` and the `Usage` it used before. A conversation that says nothing is new, with no rule and no search.
+- Ask a CLI for the name of its program as its makers install it (`Cli::program`), for the arguments of its screen for a conversation (`Cli::screen`), and for what its program needs around it (`Cli::needs`). That is a `Needs`, which holds `destinations`, `api_destinations`, `api_key_env`, `login`, `conversations`, `settings`, `state_paths`, `no_update` and `elsewhere`.
+- Say what a conversation is opened with, as a `Conversation`: the id to `resume`, whether to `fork`, the `instructions`, the `model`, the `effort`, the `stream` mode (`Stream::Blocks`, `Deltas` or `Both`), named `mcp_servers` (`McpServer::Stdio` or `Http`), an optional `output_schema`, the `Permissions`, and the `Usage` it used before. A conversation that says nothing is new, with no rule, no search, and no subagents.
 - Say what the agent may do, as `Permissions`: `Everything`, or `Restricted` with rules, whether the agent may search, and whether it may spawn subagents.
 - Write rules, each a `Rule` that holds what it covers, a `Covers` (`Read`, `Write`, `Command`, `Fetch` or `Mcp`), and what it decides, a `Ruling` (`Allow`, `Ask` or `Deny`).
 - Ask what permissions decide for an `Action` of a conversation in a folder (`Permissions::decide`).
 - Translate for a program that it starts itself, with a `Session`, made by `Session::new` for a `Cli`, a `Mode` (`OneShot` or `Chat`), a conversation and a folder.
-- Ask a session for the arguments (`Session::arguments`), the files of the home folder (`Session::files`), the opening (`Session::opening`), the bytes of a message (`Session::message`), the bytes of the answer to a request, with a `Decision` (`Session::answer`), and the bytes of an interrupt (`Session::interrupt`).
+- Ask a session for the arguments (`Session::arguments`), the files of the home folder (`Session::files`), the opening (`Session::opening`), the bytes of a plain-text message (`Session::message`) or multimodal message (`Session::send` with `Message` and `Content::{Text, Image}`), the bytes of the answer to a permission request with a `Decision` (`Session::answer`), the bytes of a reply to a question (`Session::reply`), mid-chat model or effort switches (`Session::set_model`, `Session::set_effort`), and the bytes of an interrupt (`Session::interrupt`).
 - Give a session what the program wrote (`Session::read`), and get a `Reading`: its `events`, and the `reply` to write back.
 - Ask a session whether a one-shot run has nothing more to write (`Session::done_writing`), and whether a chat has work that is not over (`Session::busy`).
-- Read what the program says as an `Event`: `Conversation`, `Text`, `Thinking`, `ToolCall`, `ToolResult`, `Permission`, `Usage`, `Ended` with an `End` (`Done`, `Interrupted` or `Failed`), or `Other`.
+- Read what the program says as an `Event`: `Conversation`, `Text`, `TextDelta`, `Thinking`, `ThinkingDelta`, `ToolCall` (with unified `Action` and `Diff`s), `ToolResult`, `Permission`, `Question` (`Question` and `QuestionOption`), `Usage`, `Context`, `Plan` (`Step` and `StepStatus`), `Ended` with an `End` (`Done`, `Interrupted` or `Failed`), or `Other`.
 - Answer a request with a `Decision`: `Allow`, `AllowAlways` or `Deny`.
+- Discover available models and effort levels at the first level with `Models` (`Models::new`, `arguments`, `opening`, `read`, `done_writing`, `outcome` returning `Vec<ModelInfo>`) or through a run (`Run::models`).
+- Manage saved sessions through `Run::sessions`, `Run::session_read`, `Run::session_fork`, `Run::session_delete`, and `Run::session_files` (`SessionInfo`, `Transcript`, `Turn`, `SessionFiles`), as well as the sans-I/O helpers `validate_session_id`, `session_files`, and per-CLI list/transcript parsers (`parse_claude_transcript`, `parse_codex_list`, `parse_codex_transcript`, `parse_antigravity_list`, `parse_antigravity_load`).
+- Probe binary installation, version, and offline auth mode through `Run::status`, returning `CliStatus` and `AuthMode` (`Subscription`, `ApiKey`, or `SignedOut`) with `API_KEY_WARNING`.
 - Describe a run, as a `Run`, which holds what the keys of the command hold. `Run::new` gives a chat with the program that the makers of a CLI install, in the folder and with the environment of the caller.
 - Start a run (`Run::start`), which gives a `Speaker` and a `Running`.
-- Ask through the speaker (`Speaker::ask`) for a `Request`: `Message`, `Answer` or `Interrupt`. Letting go of the `Speaker` ends a chat.
+- Ask through the speaker (`Speaker::ask`) for a `Request`: `Message`, `Send`, `Answer`, `Reply`, `Interrupt`, `SetModel`, or `SetEffort`. Letting go of the `Speaker` ends a chat.
 - Take the events of the `Running` one by one (`Iterator::next`, non-blocking `Running::try_next`, or timed `Running::recv_timeout`), and wait for the program to end (`Running::ended`). Letting go of the `Running` kills the run.
 - Ask a run which program it starts (`Run::binary`).
 - Open the CLI's own screen for a run (`Run::terminal`).
-- Do an errand at the first level, with an `Errand`, made by `Errand::new` for a `Cli` and an `Operation` (`SignIn`, `Read` or `SignOut`). It gives its arguments, its opening, the `Link` of a sign-in, with its `url` and its `code`, the bytes that give the program the code, whether it has nothing more to write, and its `Outcome`: `SignedIn`, `SignedOut`, or `Limits`, which holds each `Limit` of the plan with its `covers`, `window_minutes`, `used` and `resets_at`.
+- Do an errand at the first level, with an `Errand`, made by `Errand::new` for a `Cli` and an `Operation` (`SignIn`, `Read` or `SignOut`). It gives its arguments, its opening, the `Link` of a sign-in, with its `url` and its `code`, the bytes that give the program the code, whether it has nothing more to write, and its `Outcome`: `SignedIn`, `SignedOut`, `Limits` (which holds each `Limit` of the plan with its `covers`, `window_minutes`, `used` and `resets_at`), or `ApiKey`.
 - Do an errand with a run (`Run::errand`), which gives a `Doing`: wait for the link (`Doing::link` or `Doing::link_timeout`), give the code (`Doing::code`), and wait for what came of it (`Doing::ended`). Letting go of the `Doing` kills the errand.
-- Match errors programmatically through the `#[non_exhaustive]` typed `Error` enum (`MissingHome`, `UnsupportedScreen`, `ErrandFailed`, `Io`). Extensible public enums (`Cli`, `Event`, `End`, `Action`, `Covers`, `Operation`, `Outcome`, `Request`, `Error`) are `#[non_exhaustive]`.
+- Match errors programmatically through the `#[non_exhaustive]` typed `Error` enum (`MissingHome`, `UnsupportedScreen`, `ErrandFailed`, `Io`). Extensible public enums (`Cli`, `McpServer`, `Content`, `Event`, `End`, `StepStatus`, `Action`, `Covers`, `AuthMode`, `Operation`, `Outcome`, `Request`, `Error`) are `#[non_exhaustive]`.
 
 The features of the crate, in `Cargo.toml`:
 
@@ -418,6 +421,9 @@ The features of the crate, in `Cargo.toml`:
 
 - `agent run` does a run: one-shot when the description has a prompt, a chat when it has none.
 - `agent terminal` opens the CLI's own screen for the same description.
+- `agent status` checks binary installation, `--version`, and offline auth mode.
+- `agent models` lists available models and supported reasoning effort levels.
+- `agent sessions list|read|fork|delete|files` lists, reads, forks, deletes, and inspects on-disk files of saved sessions.
 - `agent sign-in`, `agent account` and `agent sign-out` do an errand on the account of the home folder of that run, with its program.
 
 The description:
@@ -433,9 +439,13 @@ The description:
 | `prompt` | Text | The run is a chat | The one prompt of a one-shot run. |
 | `[conversation]` | Table | Each of its keys is left out | What the conversation is opened with. |
 | `conversation.resume` | Text | The conversation is new | The id of the conversation to go on with. |
+| `conversation.fork` | `true` or `false` | `false` | When `true` alongside `resume`, fork into a new conversation id. |
 | `conversation.instructions` | Text | None | Instructions for the agent. |
 | `conversation.model` | Text | The CLI chooses | The model. |
 | `conversation.effort` | Text | The CLI chooses | How hard the model thinks. |
+| `conversation.stream` | `blocks`, `deltas` or `both` | `blocks` | How text and reasoning are delivered. |
+| `[conversation.mcp_servers.<name>]` | Table (`transport = "stdio"` or `"http"`) | None | Named MCP server attached to the conversation (`command`/`args`/`env` for `stdio`; `url`/`headers` for `http`). |
+| `conversation.output_schema` | JSON Schema (table or inline JSON) | None | Optional JSON Schema constraining the agent's final response. |
 | `conversation.permissions` | `"everything"`, or a table | A table with no rule, no search, and no subagents | What the agent may do without asking. |
 | `conversation.permissions.search` | `true` or `false` | `false` | Whether the agent may search the web. |
 | `conversation.permissions.subagents` | `true` or `false` | `false` | Whether the agent may spawn or manage subagents. |
@@ -454,20 +464,25 @@ The description:
 - A path of `program`, `cwd` or `home` that has no root starts where it is written: at the folder of the file that gives it, or where the command is typed when an operation gives it.
 - A path of a rule stays as it is written, since it starts at the folder of the conversation.
 - A rule whose target is not the one of its kind is refused, as in "`domain` is for a rule of kind `fetch`". A `command` that holds no word is refused: "`command` holds no word".
-- `agent terminal` does not use `prompt`, the permissions or `used`.
-- The three errands use `cli`, `program`, `[env]`, `cwd` and `home`, and nothing else.
+- `agent terminal` does not use `prompt`, `output_schema`, `stream`, the permissions, or `used`.
+- `agent status`, `agent models`, `agent sessions`, and the three errands use `cli`, `program`, `[env]`, `cwd` and `home`, and nothing else.
 
 `agent run` prints each event as one line of JSON:
 
 | Line | What it says |
 |---|---|
 | `{"conversation":"0b0d"}` | The id of the conversation, to resume it with. |
-| `{"text":"Jupiter."}` | Text the agent wrote. |
-| `{"thinking":"…"}` | Reasoning the agent shows. |
-| `{"tool-call":{"id":"t1","name":"Bash","input":{…}}}` | The agent starts to use a tool. |
+| `{"text":"Jupiter."}` | Complete block of text the agent wrote. |
+| `{"text-delta":"Jup"}` | Incremental chunk of text (when `stream` is `deltas` or `both`). |
+| `{"thinking":"…"}` | Complete block of reasoning the agent shows. |
+| `{"thinking-delta":"…"}` | Incremental chunk of reasoning (when `stream` is `deltas` or `both`). |
+| `{"tool-call":{"id":"t1","action":{"command":"cargo test"},"name":"Bash","input":{…}}}` | The agent starts to use a tool, with its unified `action`, native `name`/`input`, and optional `diffs`. |
 | `{"tool-result":{"id":"t1","output":"…","failed":false}}` | The use of that tool ended. |
 | `{"permission":{"id":"p1","action":{"command":"rm -r build"},"tool":"Bash","input":{…}}}` | The agent asks whether it may do something, and waits. The action is one of `read`, `look`, `write`, `command`, `fetch`, `mcp` and `other`. |
+| `{"question":{"id":"q1","questions":[{…}]}}` | The agent asks the caller one or more structured questions and waits for a reply. |
 | `{"usage":{"input":12,"cached":0,"stored":0,"output":3}}` | The tokens that the conversation used so far, from its start. |
+| `{"context":{"used":9341,"size":258400}}` | Current occupancy of the model's context window. |
+| `{"plan":{"steps":[{"description":"Run tests","status":"in-progress"}]}}` | The agent's current plan or checklist of steps. |
 | `{"ended":"done"}` | The turn is over. It is `"interrupted"` after an interrupt, and `{"failed":"…"}` with the reason when it failed. |
 | `{"other":…}` | A message that has no meaning in these terms, as the program wrote it. |
 
@@ -475,8 +490,12 @@ In a chat, `agent run` reads what to ask of the agent on its input, one line of 
 
 | Line | What it asks |
 |---|---|
-| `{"message":"…"}` | A message for the agent, which starts a turn. |
+| `{"message":"…"}` | A plain-text message for the agent, which starts a turn. |
+| `{"send":{"content":[{"text":"…"},{"image":{"data":"…","media_type":"image/png"}}]}}` | A multimodal message (text and/or base64 images) for the agent, which starts a turn. |
 | `{"answer":{"request":"p1","decision":"allow"}}` | The answer to the request for a permission that had this id: `allow`, `allow-always`, which allows the same action from now on, or `deny`. |
+| `{"reply":{"request":"q1","answers":{"choice":["Yes"]}}}` | The reply to an agent question with this id (omit `answers` or pass `null` to decline). |
+| `{"set-model":"opus"}` | Switch the model for subsequent turns. |
+| `{"set-effort":"high"}` | Switch the reasoning effort level for subsequent turns. |
 | `"interrupt"` | Stop the turn. |
 
 - The end of its input ends the chat, once the turns that were asked for are over.
@@ -487,15 +506,16 @@ In a chat, `agent run` reads what to ask of the agent on its input, one line of 
 
 An errand prints what came of it as one line of JSON:
 
-- `"signed-in"`, `"signed-out"`, or the limits of the plan, as `{"limits":[{"covers":"Fable","window_minutes":10080,"used":0.73,"resets_at":1796191200}]}`.
+- `"signed-in"`, `"signed-out"`, `{"api-key":{"source":"OPENAI_API_KEY","warning":"…"}}` (when authenticated via a discouraged API key), or the limits of the plan, as `{"limits":[{"covers":"Fable","window_minutes":10080,"used":0.73,"resets_at":1796191200}]}`.
 - A limit that covers the whole plan covers `null`. A window whose length the CLI does not say has `null` minutes. A window that has not started resets at `null`.
 - `agent account` on a home that is signed out prints `"signed-out"`.
 - A sign-in prints first where to sign in, as `{"link":{"url":"…","code":"75HG-QYFPV"}}`, with the code to type on the page, or `null` when the page gives one. The command then reads that code on its input, as one line.
+- `agent status`, `agent models`, and `agent sessions list|read|fork|delete|files` print their result as one line of JSON on standard output.
 
 The command ends with:
 
 - For `agent run` and `agent terminal`, the status of the program (on Unix, 128 plus the number of the signal that ended it).
-- For an errand, 0 when it printed what came of it, and 1 (`clic::exit::ERROR`) when the errand failed, printing the reason on standard error.
+- For `agent status`, `agent models`, `agent sessions`, and errands, 0 when it printed its result, and 1 (`clic::exit::ERROR`) on `Error::ErrandFailed`, printing the reason on standard error.
 - 2 (`clic::exit::USAGE`) on CLI usage errors (unknown flag or subcommand).
 - 1 (`clic::exit::ERROR`) on config syntax, deserialization, or validation errors (with exact file:line or source provenance from `clic`).
 - 125 (`clic::exit::FAILED`) when the program cannot be started, a run is refused by the library, or events can no longer be written to standard output.
@@ -546,7 +566,7 @@ $ printf '%s\n' '{"message":"Which planet is the largest?"}' '{"message":"And th
 
 ## Requirements and limits
 
-- The sans-I/O protocol layer (`Session`, `Errand`, `Permissions`) is pure Rust with no OS requirements and compiles on any platform when `run` is disabled.
+- The sans-I/O protocol layer (`Session`, `Errand`, `Models`, `Permissions`) is pure Rust with no OS requirements and compiles on any platform when `run` is disabled.
 - The process runner (`run` feature, default on) supports:
   - Linux 5.3 or later (`pidfd_open`, `poll`, process groups, and `/bin/sh` guard).
   - macOS and BSDs (`kqueue` `EVFILT_PROC`, `poll`, process groups, and `/bin/sh` guard).
@@ -594,7 +614,7 @@ The files of the tests are under "Tests".
 - **Runs of the stand-in** (`tests/run.rs`). A program that floods or never reads holds nothing up: a prompt of more than a million bytes and twenty thousand texts, both larger than a pipe, pass whole and in order. What a chat is asked reaches the program in order, until the caller lets go. Letting go of a chat lets its turns end and denies what is asked. A run leaves nothing behind, whether its program ends by itself or the caller lets go of it. An errand ends with its program, and leaves nothing behind.
 - **Sessions** (`tests/sessions.rs`). Path-traversal session IDs are rejected. Claude Code disk-backed list, read, files, fork (UUID v4 + rewritten `sessionId` + subdir copy), and delete preserve unrelated sessions. Codex `thread/list`, `thread/read`, and rollout footprints, and Antigravity `session/list`, `session/load` replay, and DB/brain footprints normalize into shared types.
 - **The command** (`tests/command.rs`). A chat reads requests and prints events line by line until its input ends. The command ends as its program ended, and with 125 when it cannot run it. A command that is killed leaves nothing behind. Arguments, variables and a folder of the description reach the program, and each path starts where it is written.
-- **The README** (as the documentation of the library). The code of the first example is built and not run, since it starts the real `claude`. The second example, which is code alone, is run. No test types the commands of the first example. One did until 6 December 2026: the decisions say why it is gone.
+- **The README** (as the documentation of the library). The Rust code of the first two examples is built and not run, since they start real CLIs. The third example, which is sans-I/O code alone, is run. No test types the shell commands of the first two examples. One did until 6 December 2026: the decisions say why it is gone.
 - **The check against the real programs** (`tests/contract.rs`). It does not run unless it is asked for:
 
   ```text
