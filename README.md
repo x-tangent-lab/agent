@@ -121,10 +121,11 @@ It prints each event as one line of JSON:
 | `{"tool-result":{"id":"t1","output":"…","failed":false}}` | The use of that tool ended. |
 | `{"permission":{"id":"p1","action":{"command":"rm -r build"},"tool":"Bash","input":{…}}}` | The agent asks whether it may do something, and waits. The action is one of `read`, `look`, `write`, `command`, `fetch`, `mcp` and `other`. |
 | `{"question":{"id":"q1","questions":[{…}]}}` | The agent asks the caller one or more questions and waits for a reply. |
+| `{"cancelled":{"request":"p1"}}` | A pending permission or question request was cancelled by the CLI and no longer waits for a reply. |
 | `{"usage":{"input":12,"cached":0,"stored":0,"output":3}}` | The tokens that the conversation used so far, from its start: those the model read, of which those it read from a cache and those it wrote to one, and those it wrote. |
 | `{"context":{"used":9341,"size":258400}}` | Current context window occupancy: tokens used out of the model's context size. |
 | `{"plan":{"steps":[{"description":"Run tests","status":"in-progress"}]}}` | The agent's current plan or checklist of steps. |
-| `{"ended":"done"}` | The turn is over. It is `"interrupted"` after an interrupt, and `{"failed":"…"}` with the reason when it failed. |
+| `{"ended":"done"}` | The turn is over: `"done"`, `"interrupted"`, `{"session-not-found":"…"}`, `{"auth-required":"…"}`, or `{"failed":"…"}`. |
 | `{"other":…}` | A message that has no meaning in these terms, as the program wrote it. |
 
 In a chat, it reads what to ask of the agent on its input, one line of JSON for each request. The end of its input ends the chat, once the turns that were asked for are over:

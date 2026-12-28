@@ -12,7 +12,8 @@ use crate::json::text;
 use crate::rules::plain;
 use crate::{
     Action, Chat, Content, Context, Conversation, Diff, End, Event, Limit, McpServer, Message,
-    Needs, Operation, Outcome, Plan, Question, QuestionOption, Setup, Step, Usage, step_status,
+    Needs, Operation, Outcome, Plan, Question, QuestionOption, Setup, Step, Usage,
+    classify_failure, step_status,
 };
 
 /// What its program needs around it.
@@ -57,6 +58,7 @@ pub(crate) const NEEDS: Needs = Needs {
 pub(crate) fn session(conversation: &Conversation) -> Setup {
     let chat = Threaded {
         open: open(conversation),
+        resumed: conversation.resume.is_some(),
         output_schema: conversation.output_schema.clone(),
         model_override: None,
         effort_override: None,
@@ -316,6 +318,8 @@ enum Sent {
 struct Threaded {
     /// The request that opens the thread.
     open: Value,
+    /// Whether this conversation resumes or forks an existing thread.
+    resumed: bool,
     /// Optional JSON Schema constraining each turn's final response.
     output_schema: Option<Value>,
     /// Model override applied on subsequent `turn/start` requests.
@@ -401,6 +405,7 @@ impl Threaded {
             // No turn comes from a request that failed, nor from a thread
             // that did not open.
             (Some(sent), _) => {
+                let is_open = matches!(sent, Sent::Open);
                 match sent {
                     Sent::Turn => self.coming = self.coming.saturating_sub(1),
                     Sent::Initialize | Sent::Open => {
@@ -410,12 +415,13 @@ impl Threaded {
                     }
                 }
                 self.interrupt_waits &= self.coming > 0;
-                let reason = if failed {
-                    text(&message["error"], "message").to_owned()
+                let end = if failed {
+                    let reason = text(&message["error"], "message").to_owned();
+                    classify_failure(reason, is_open && self.resumed, false, false)
                 } else {
-                    "The program opened no thread.".to_owned()
+                    End::Failed("The program opened no thread.".to_owned())
                 };
-                events.push(Event::Ended(End::Failed(reason)));
+                events.push(Event::Ended(end));
             }
             (None, _) => events.push(Event::Other(message.clone())),
         }
@@ -448,7 +454,17 @@ impl Threaded {
                 events.push(Event::Ended(match text(turn, "status") {
                     "completed" => End::Done,
                     "interrupted" => End::Interrupted,
-                    _ => End::Failed(text(&turn["error"], "message").to_owned()),
+                    _ => {
+                        let error = &turn["error"];
+                        let reason = text(error, "message").to_owned();
+                        let info = &error["codexErrorInfo"];
+                        let auth_required = info.as_str() == Some("unauthorized")
+                            || info.as_object().is_some_and(|obj| {
+                                obj.values()
+                                    .any(|v| v["httpStatusCode"].as_u64() == Some(401))
+                            });
+                        classify_failure(reason, false, false, auth_required)
+                    }
                 }));
                 true
             }
@@ -503,7 +519,7 @@ impl Threaded {
                 self.asked.remove(&id);
                 self.questions.remove(&id);
                 cancelled.push(id);
-                false
+                true
             }
             _ => false,
         };

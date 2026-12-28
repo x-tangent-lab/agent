@@ -11,7 +11,7 @@ use crate::json::text;
 use crate::{
     Action, Chat, Content, Context, Conversation, Diff, End, Event, Limit, McpServer, Message,
     Needs, Operation, Outcome, Plan, Question, QuestionOption, Setup, Step, Stream, Usage,
-    step_status,
+    classify_failure, step_status,
 };
 
 /// What its program needs around it.
@@ -219,6 +219,9 @@ struct Streaming {
     model: Option<String>,
     /// Whether any `text` block was emitted in the current turn.
     saw_text: bool,
+    /// Whether an authentication failure was reported on an assistant message
+    /// in the current turn.
+    auth_error: bool,
 }
 
 impl Chat for Streaming {
@@ -373,7 +376,6 @@ impl Chat for Streaming {
                 if !id.is_empty() {
                     cancelled.push(id.to_owned());
                 }
-                events.push(Event::Other(message.clone()));
             }
             kind => {
                 hear(
@@ -381,12 +383,14 @@ impl Chat for Streaming {
                     self.interrupted,
                     &mut self.model,
                     &mut self.saw_text,
+                    &mut self.auth_error,
                     events,
                 );
                 if kind == "result" {
                     self.working = self.working.saturating_sub(1);
                     self.interrupted = false;
                     self.saw_text = false;
+                    self.auth_error = false;
                     self.asked.clear();
                     self.questions.clear();
                 }
@@ -402,6 +406,7 @@ fn hear(
     interrupted: bool,
     model: &mut Option<String>,
     saw_text: &mut bool,
+    auth_error: &mut bool,
     events: &mut Vec<Event>,
 ) {
     let blocks = || {
@@ -440,6 +445,11 @@ fn hear(
             }
         }
         "assistant" => {
+            if text(message, "error") == "authentication_failed"
+                || text(message, "api_error") == "no_credential"
+            {
+                *auth_error = true;
+            }
             let m = text(&message["message"], "model");
             if !m.is_empty() {
                 *model = Some(m.to_owned());
@@ -498,14 +508,33 @@ fn hear(
             events.push(Event::Ended(match (failed, interrupted) {
                 (false, _) => End::Done,
                 (true, true) => End::Interrupted,
-                (true, false) => End::Failed(
-                    // The reason is in `result`, and in `subtype` without one.
-                    [text(message, "result"), text(message, "subtype")]
-                        .into_iter()
-                        .find(|reason| !reason.is_empty())
-                        .unwrap_or_default()
-                        .to_owned(),
-                ),
+                (true, false) => {
+                    let first_error = message["errors"]
+                        .as_array()
+                        .and_then(|list| list.first())
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    // The reason is in `result`, then `errors[0]`, then `subtype`.
+                    let reason = [
+                        text(message, "result"),
+                        first_error,
+                        text(message, "subtype"),
+                    ]
+                    .into_iter()
+                    .find(|reason| !reason.is_empty())
+                    .unwrap_or_default()
+                    .to_owned();
+                    let session_not_found =
+                        text(message, "startup_failure_reason") == "resume_target_not_found";
+                    let api_error = text(message, "api_error");
+                    let auth_required = *auth_error
+                        || matches!(
+                            api_error,
+                            "no_credential" | "authentication_failed" | "invalid_api_key"
+                        )
+                        || message["api_error_status"].as_u64() == Some(401);
+                    classify_failure(reason, false, session_not_found, auth_required)
+                }
             }));
         }
         _ => events.push(Event::Other(message.clone())),

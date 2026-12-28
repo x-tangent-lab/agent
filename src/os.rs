@@ -85,6 +85,10 @@ impl Bridge {
                     continue;
                 }
                 Event::Question { id, .. } => self.questioning.push(id.clone()),
+                Event::Cancelled { request } => {
+                    self.asking.retain(|waiting| waiting != request);
+                    self.questioning.retain(|waiting| waiting != request);
+                }
                 Event::Ended(_) => {
                     self.asking.clear();
                     self.questioning.clear();
