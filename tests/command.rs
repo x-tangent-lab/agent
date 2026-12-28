@@ -137,6 +137,16 @@ fn it_ends_as_its_program_ended_and_reports_launch_config_and_usage_errors() {
             "cli = \"codex\"\nprogram = \"codex\"\n[conversation]\npermissions = \"all\"\n",
             r#"string "all", expected "everything""#,
         ),
+        (
+            "rule-target",
+            "cli = \"codex\"\n[conversation.permissions.rules.bad]\nkind = \"read\"\ndomain = \"example.org\"\ndecision = \"allow\"\n",
+            "`domain` is for a rule of kind `fetch`",
+        ),
+        (
+            "rule-empty-command",
+            "cli = \"codex\"\n[conversation.permissions.rules.bad]\nkind = \"command\"\ncommand = \"   \"\ndecision = \"allow\"\n",
+            "`command` holds no word",
+        ),
     ] {
         let file = written(name, wrong);
         let (status, errors) = run(&file);

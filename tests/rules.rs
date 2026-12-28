@@ -198,6 +198,29 @@ fn a_command_is_covered_by_its_first_words_only_when_it_is_plain() {
         rule(Covers::Command(words("rm")), Ruling::Ask),
     ];
     decided(&closed, false, &[(run("ls | wc -l"), Ruling::Deny)]);
+
+    // An empty command word list constructed in Rust fails closed and matches nothing.
+    let empty_words = [rule(Covers::Command(Some(Vec::new())), Ruling::Allow)];
+    decided(
+        &empty_words,
+        false,
+        &[
+            (run("cargo test"), Ruling::Ask),
+            (run("cargo test && ls"), Ruling::Ask),
+        ],
+    );
+    let empty_deny = [
+        rule(Covers::Command(None), Ruling::Allow),
+        rule(Covers::Command(Some(Vec::new())), Ruling::Deny),
+    ];
+    decided(
+        &empty_deny,
+        false,
+        &[
+            (run("cargo test"), Ruling::Allow),
+            (run("cargo test && ls"), Ruling::Allow),
+        ],
+    );
 }
 
 #[test]
@@ -256,6 +279,17 @@ fn a_domain_covers_itself_and_its_subdomains_and_nothing_else() {
             ),
             (fetch("https://[example.org]evil.net/"), Ruling::Ask),
         ],
+    );
+
+    // An empty or bare-dot fetch domain matches nothing.
+    let empty_domain = [
+        rule(Covers::Fetch(Some(String::new())), Ruling::Allow),
+        rule(Covers::Fetch(Some(".".into())), Ruling::Allow),
+    ];
+    decided(
+        &empty_domain,
+        false,
+        &[(fetch("https://example.org/"), Ruling::Ask)],
     );
 }
 

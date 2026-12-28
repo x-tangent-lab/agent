@@ -14,9 +14,9 @@ use std::process::{ExitCode, ExitStatus};
 use std::thread;
 
 use agent::{
-    Cli as AgentCli, Conversation, Covers, Error as AgentError, Link, McpServer, Operation,
-    Permissions as AgentPermissions, Request, Rule as AgentRule, Ruling as AgentRuling, Run,
-    Speaker, Stream as AgentStream, Usage,
+    Cli as AgentCli, Conversation, Error as AgentError, Link, McpServer, Operation,
+    Permissions as AgentPermissions, Request, Rule as AgentRule, Run, Speaker,
+    Stream as AgentStream, Usage,
 };
 use clic::tree::{Entry, Node, Scalar};
 use clic::value::{ReadCtx, TypeSpec, Value};
@@ -424,7 +424,8 @@ impl Value for PermissionsArg {
 #[derive(Debug)]
 struct RuleArg(AgentRule);
 
-#[derive(Debug, Clone, Copy, Clic)]
+#[derive(Debug, Clone, Copy, Clic, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 enum Kind {
     Read,
     Write,
@@ -433,36 +434,15 @@ enum Kind {
     Mcp,
 }
 
-impl Kind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Kind::Read => "read",
-            Kind::Write => "write",
-            Kind::Command => "command",
-            Kind::Fetch => "fetch",
-            Kind::Mcp => "mcp",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Clic)]
+#[derive(Debug, Clone, Copy, Clic, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 enum Ruling {
     Allow,
     Ask,
     Deny,
 }
 
-impl From<Ruling> for AgentRuling {
-    fn from(ruling: Ruling) -> AgentRuling {
-        match ruling {
-            Ruling::Allow => AgentRuling::Allow,
-            Ruling::Ask => AgentRuling::Ask,
-            Ruling::Deny => AgentRuling::Deny,
-        }
-    }
-}
-
-#[derive(Debug, Clic)]
+#[derive(Debug, Clic, serde::Serialize)]
 struct RuleKeysArg {
     /// Action kind covered by this rule (`read`, `write`, `command`, `fetch`, `mcp`).
     kind: Kind,
@@ -485,50 +465,13 @@ impl Value for RuleArg {
 
     fn read(entry: &Entry, ctx: &mut ReadCtx) -> Option<Self> {
         let keys = <RuleKeysArg as Value>::read(entry, ctx)?;
-        let kind = keys.kind.as_str();
-        let targets = [
-            ("path", keys.path.is_some(), ["read", "write"].as_slice()),
-            ("command", keys.command.is_some(), &["command"]),
-            ("domain", keys.domain.is_some(), &["fetch"]),
-            ("server", keys.server.is_some(), &["mcp"]),
-            ("tool", keys.tool.is_some(), &["mcp"]),
-        ];
-        let mut valid = true;
-        for (key, given, kinds) in targets {
-            if given && !kinds.contains(&kind) {
-                let kinds = kinds.join("` or `");
-                ctx.error(
-                    entry,
-                    ErrorKind::Validation,
-                    format!("`{key}` is for a rule of kind `{kinds}`"),
-                );
-                valid = false;
+        match serde_json::to_value(&keys).and_then(serde_json::from_value::<AgentRule>) {
+            Ok(rule) => Some(Self(rule)),
+            Err(error) => {
+                ctx.error(entry, ErrorKind::Validation, error.to_string());
+                None
             }
         }
-        let covers = match keys.kind {
-            Kind::Read => Covers::Read(keys.path),
-            Kind::Write => Covers::Write(keys.path),
-            Kind::Command => match keys.command {
-                Some(command) => {
-                    let words: Vec<String> = command.split_whitespace().map(String::from).collect();
-                    if words.is_empty() {
-                        ctx.error(entry, ErrorKind::Validation, "`command` holds no word");
-                        return None;
-                    }
-                    Covers::Command(Some(words))
-                }
-                None => Covers::Command(None),
-            },
-            Kind::Fetch => Covers::Fetch(keys.domain),
-            Kind::Mcp => Covers::Mcp {
-                server: keys.server,
-                tool: keys.tool,
-            },
-        };
-        valid.then_some(Self(AgentRule {
-            covers,
-            decision: keys.decision.into(),
-        }))
     }
 }
 
