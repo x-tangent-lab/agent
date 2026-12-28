@@ -116,11 +116,18 @@ impl Models {
 
     /// Reads bytes that the program wrote, cut anywhere.
     pub fn read(&mut self, bytes: &[u8]) {
-        self.unread.extend_from_slice(bytes);
-        while let Some(end) = self.unread.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = self.unread.drain(..=end).collect();
-            self.hear(&String::from_utf8_lossy(&line[..end]));
+        let mut searched = self.unread.len();
+        let mut buffer = std::mem::take(&mut self.unread);
+        buffer.extend_from_slice(bytes);
+        let mut start = 0;
+        while let Some(offset) = buffer[searched..].iter().position(|byte| *byte == b'\n') {
+            let end = searched + offset;
+            self.hear(&String::from_utf8_lossy(&buffer[start..end]));
+            start = end + 1;
+            searched = start;
         }
+        buffer.drain(..start);
+        self.unread = buffer;
     }
 
     /// Whether the caller has nothing more to write and can close the

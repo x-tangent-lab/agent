@@ -565,10 +565,12 @@ impl Run {
         let mut plain_lines = Vec::new();
         let bytes_in = crate::lines(opening);
         let _ = os::run_short(self.command(args), bytes_in, false, |chunk| {
+            let mut searched = unread.len();
             unread.extend_from_slice(chunk);
-            while let Some(end) = unread.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = unread.drain(..=end).collect();
-                let text = String::from_utf8_lossy(&line[..end]);
+            let mut start = 0;
+            while let Some(offset) = unread[searched..].iter().position(|b| *b == b'\n') {
+                let end = searched + offset;
+                let text = String::from_utf8_lossy(&unread[start..end]);
                 if let Ok(msg) = serde_json::from_str::<Value>(&text) {
                     if msg["id"].as_u64() == Some(target_id) && msg.get("method").is_none() {
                         answer = Some(msg);
@@ -578,7 +580,10 @@ impl Run {
                 } else {
                     plain_lines.push(plain(text.trim_end_matches('\r')));
                 }
+                start = end + 1;
+                searched = start;
             }
+            unread.drain(..start);
             answer.is_some()
         })?;
         if answer.is_none() && !unread.is_empty() {
