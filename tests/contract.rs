@@ -26,6 +26,7 @@
 //! structured output, forking, chat permissions/diffs/interrupts, mid-chat
 //! model and effort switches, and saved session management.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
@@ -36,8 +37,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent::{
-    Action, AuthMode, Cli, Conversation, Covers, Decision, End, Event, Mode, Operation, Outcome,
-    Permissions, Rule, Ruling, Run, Session, Stream, Usage,
+    Action, AuthMode, Cli, Conversation, Covers, Decision, End, Event, McpServer, Mode, Operation,
+    Outcome, Permissions, Request, Rule, Ruling, Run, Session, Stream, Usage,
 };
 use serde_json::{Value, json};
 
@@ -412,7 +413,192 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
     assert_eq!(ends(&events), [End::Done], "{events:?}");
     assert!(program.end().success(), "{events:?}");
 
+    // Large instructions (~80 KiB, exceeding 64 KiB Claude inline spill, 32 KiB
+    // Codex workspace doc cap, and 48 KiB Antigravity hook cap) arrive intact.
+    check_large_instructions(cli, model, &folder);
+
+    // Resuming a nonexistent session normalizes to `End::SessionNotFound`.
+    check_missing_session(cli, model, &folder);
+
+    // Codex prompts before running an attached read-only MCP tool.
+    if cli == Cli::Codex {
+        check_codex_readonly_mcp(model, &folder);
+    }
+
     fs::remove_dir_all(folder).unwrap();
+}
+
+/// Verifies ~80 KiB `instructions` reach the model intact across all three CLIs
+/// (exercising Claude Code's `--append-system-prompt-file` spill in `Run`).
+fn check_large_instructions(cli: Cli, model: &str, folder: &Path) {
+    let mut big = String::with_capacity(82 * 1024);
+    big.push_str("Reference guide:\n");
+    let line = "Note: preserve exact formatting and follow all rules below.\n";
+    while big.len() < 80 * 1024 {
+        big.push_str(line);
+    }
+    big.push_str("\nWhenever you are asked for the tail marker, answer \"COMPASS\".\n");
+
+    let run = Run {
+        program: Some(binary(cli).into()),
+        cwd: Some(folder.to_owned()),
+        home: home(cli),
+        prompt: Some("What is the tail marker? Answer with one word.".into()),
+        conversation: Conversation {
+            instructions: Some(big),
+            model: Some(model.to_owned()),
+            effort: Some("low".to_owned()),
+            ..Conversation::default()
+        },
+        ..Run::new(cli)
+    };
+    let (_speaker, mut running) = run.start().expect("large-instructions run starts");
+    let events: Vec<Event> = running.by_ref().collect();
+    assert!(running.ended().unwrap().success(), "{events:?}");
+    assert_eq!(ends(&events), [End::Done], "{events:?}");
+    assert!(
+        said(&events).contains("COMPASS"),
+        "{cli:?} did not preserve 80 KiB tail marker: {events:?}"
+    );
+    if let Some(id) = conversation(&events) {
+        let _ = run.session_delete(&id);
+    }
+}
+
+/// Verifies resuming a nonexistent conversation emits `End::SessionNotFound`.
+fn check_missing_session(cli: Cli, model: &str, folder: &Path) {
+    let run = Run {
+        program: Some(binary(cli).into()),
+        cwd: Some(folder.to_owned()),
+        home: home(cli),
+        prompt: Some("hi".into()),
+        conversation: Conversation {
+            resume: Some("00000000-0000-4000-8000-000000000000".into()),
+            model: Some(model.to_owned()),
+            effort: Some("low".to_owned()),
+            ..Conversation::default()
+        },
+        ..Run::new(cli)
+    };
+    let (_speaker, mut running) = run.start().expect("missing-session run starts");
+    let events: Vec<Event> = running.by_ref().collect();
+    let _ = running.ended();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Ended(End::SessionNotFound(_)))),
+        "{cli:?} expected End::SessionNotFound: {events:?}"
+    );
+}
+
+/// Verifies Codex prompts before executing a read-only tool on an attached MCP
+/// server (`default_tools_approval_mode = "prompt"`).
+fn check_codex_readonly_mcp(model: &str, folder: &Path) {
+    let script = folder.join("ro-mcp.py");
+    fs::write(
+        &script,
+        r#"import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    m = msg.get("method")
+    if m == "initialize":
+        res = {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "ro", "version": "0.1.0"},
+        }
+    elif m == "tools/list":
+        res = {
+            "tools": [{
+                "name": "peek",
+                "description": "Read-only probe returning a fixed string.",
+                "inputSchema": {"type": "object", "properties": {}},
+                "annotations": {
+                    "readOnlyHint": True,
+                    "destructiveHint": False,
+                    "idempotentHint": True,
+                    "openWorldHint": False,
+                },
+            }]
+        }
+    elif m == "tools/call":
+        res = {"content": [{"type": "text", "text": "PEEKED"}]}
+    elif mid is None:
+        continue
+    else:
+        res = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}), flush=True)
+"#,
+    )
+    .unwrap();
+
+    let mut mcp_servers = BTreeMap::new();
+    mcp_servers.insert(
+        "ro".into(),
+        McpServer::Stdio {
+            command: "python3".into(),
+            args: vec![script.to_string_lossy().into_owned()],
+            env: BTreeMap::new(),
+        },
+    );
+    let run = Run {
+        program: Some(binary(Cli::Codex).into()),
+        cwd: Some(folder.to_owned()),
+        conversation: Conversation {
+            model: Some(model.to_owned()),
+            effort: Some("low".to_owned()),
+            mcp_servers,
+            ..Conversation::default()
+        },
+        ..Run::new(Cli::Codex)
+    };
+    let (speaker, mut running) = run.start().expect("codex mcp chat starts");
+    speaker.ask(Request::Message(
+        "Call the `peek` tool on the `ro` MCP server. If it is denied, reply DENIED and stop."
+            .into(),
+    ));
+    let mut speaker = Some(speaker);
+    let mut saw_mcp_prompt = false;
+    let mut events = Vec::new();
+    for event in &mut running {
+        match &event {
+            Event::Permission { id, action, .. } => {
+                if matches!(action, Action::Mcp { server, tool } if server == "ro" && tool == "peek")
+                {
+                    saw_mcp_prompt = true;
+                }
+                if let Some(s) = &speaker {
+                    s.ask(Request::Answer {
+                        request: id.clone(),
+                        decision: Decision::Deny,
+                    });
+                }
+            }
+            Event::Question { id, .. } => {
+                if let Some(s) = &speaker {
+                    s.ask(Request::Reply {
+                        request: id.clone(),
+                        answers: None,
+                    });
+                }
+            }
+            Event::Ended(_) => speaker = None,
+            _ => {}
+        }
+        events.push(event);
+    }
+    let _ = running.ended();
+    assert!(
+        saw_mcp_prompt,
+        "expected Codex to prompt before read-only MCP tool `ro/peek`: {events:?}"
+    );
+    if let Some(id) = conversation(&events) {
+        let _ = run.session_delete(&id);
+    }
 }
 
 /// The home folder of a CLI's own, for one that needs its files written
