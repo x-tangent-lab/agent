@@ -20,8 +20,11 @@
 //! The agents may read the files of their folder, and run commands in a
 //! one-shot run, where Codex reads with them. Everything else is asked.
 //!
-//! Each test first reads the account of its CLI, which takes no token, and
-//! that of a home folder that is signed out.
+//! Each test first probes CLI installation/status and model discovery, reads
+//! the account of its CLI (which takes no token) and that of a signed-out
+//! home, then exercises one-shot, streaming deltas, context reporting,
+//! structured output, forking, chat permissions/diffs/interrupts, mid-chat
+//! model and effort switches, and saved session management.
 
 use std::env;
 use std::fs::{self, File};
@@ -33,9 +36,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent::{
-    Cli, Conversation, Covers, Decision, End, Event, Mode, Operation, Outcome, Permissions, Rule,
-    Ruling, Run, Session, Usage,
+    Action, AuthMode, Cli, Conversation, Covers, Decision, End, Event, Mode, Operation, Outcome,
+    Permissions, Rule, Ruling, Run, Session, Stream, Usage,
 };
+use serde_json::{Value, json};
 
 /// Instructions that are hard to pass whole: they hold quotes, a line
 /// break and a backslash.
@@ -49,6 +53,7 @@ const LIMIT: Duration = Duration::from_secs(180);
 #[ignore = "needs Claude Code installed and signed in, and uses tokens"]
 fn claude_code() {
     account(Cli::ClaudeCode);
+    status_and_models(Cli::ClaudeCode);
     check(Cli::ClaudeCode, "haiku", Duration::from_secs(2));
 }
 
@@ -58,6 +63,7 @@ fn claude_code() {
 #[ignore = "needs Codex installed and signed in, and uses tokens"]
 fn codex() {
     account(Cli::Codex);
+    status_and_models(Cli::Codex);
     check(Cli::Codex, "gpt-5.6-luna", Duration::ZERO);
 }
 
@@ -65,7 +71,45 @@ fn codex() {
 #[ignore = "needs Antigravity installed and signed in, and uses tokens"]
 fn antigravity() {
     account(Cli::Antigravity);
+    status_and_models(Cli::Antigravity);
     check(Cli::Antigravity, "gemini-3.8-flash", Duration::from_secs(2));
+}
+
+/// Checks offline CLI installation/version/auth probing and model catalog
+/// discovery without spending tokens.
+fn status_and_models(cli: Cli) {
+    let name = format!("{cli:?}").to_lowercase();
+    let run = Run {
+        home: home(cli),
+        program: Some(binary(cli).into()),
+        ..Run::new(cli)
+    };
+    let st = run.status();
+    assert!(st.installed, "{name} should be installed: {st:?}");
+    assert!(
+        st.version.as_deref().is_some_and(|v| !v.is_empty()),
+        "{name} should report a version: {st:?}"
+    );
+
+    let empty = env::temp_dir().join(format!("agent-contract-{}-{name}-status", process::id()));
+    fs::create_dir_all(&empty).unwrap();
+    let mut signed_out = Run {
+        home: Some(empty.clone()),
+        program: Some(binary(cli).into()),
+        ..Run::new(cli)
+    };
+    for &var in cli.needs().api_key_env {
+        signed_out.env.insert(var.into(), String::new());
+    }
+    assert_eq!(signed_out.status().auth, AuthMode::SignedOut);
+    fs::remove_dir_all(empty).unwrap();
+
+    let models = run.models().expect("model discovery succeeds");
+    assert!(!models.is_empty(), "{name} should list at least one model");
+    assert!(
+        models.iter().all(|m| !m.id.is_empty()),
+        "{name} models had empty id: {models:?}"
+    );
 }
 
 /// The home of a CLI is signed in, and its plan has limits, each with a
@@ -127,6 +171,7 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
         instructions: Some(INSTRUCTIONS.to_owned()),
         model: Some(model.to_owned()),
         effort: Some("low".to_owned()),
+        stream: Stream::Both,
         permissions: Permissions::Restricted {
             rules: vec![reading.clone()],
             search: false,
@@ -150,7 +195,8 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
         Program::start(cli, mode, conversation, &folder, &format!("{name}-{run}"))
     };
 
-    // One prompt: the agent reads a file and follows the instructions.
+    // One prompt: the agent reads a file, follows the instructions, and emits
+    // both streaming deltas and complete text plus usage and context window.
     let mut program = start(Mode::OneShot, &one_shot, "one-shot");
     // The agent reads with its tool for files. Codex has none: it reads
     // with a command.
@@ -161,6 +207,18 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
     assert!(program.end().success(), "{events:?}");
     assert!(said(&events).contains("Biscuit"), "{events:?}");
     assert!(said(&events).contains("LANTERN"), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::TextDelta(d) if !d.is_empty())),
+        "expected streaming text deltas: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Context(c) if c.used > 0 && c.size > 0)),
+        "expected context window occupancy: {events:?}"
+    );
     assert_eq!(ends(&events), [End::Done], "{events:?}");
     let called = |event: &Event| matches!(event, Event::ToolCall { .. });
     assert!(events.iter().any(called), "{events:?}");
@@ -193,10 +251,91 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
     let events = program.turn(prompt, Decision::Deny, None);
     assert!(program.end().success(), "{events:?}");
     assert!(said(&events).contains("Biscuit"), "{events:?}");
-    assert_eq!(conversation(&events), Some(id), "{events:?}");
+    assert_eq!(conversation(&events), Some(id.clone()), "{events:?}");
     let after = last_usage(&events).expect("a count of tokens");
     assert!(after.input > before.input, "{before:?} {after:?}");
     assert!(after.output > before.output, "{before:?} {after:?}");
+
+    // Forking the resumed conversation creates a distinct conversation id
+    // while preserving the earlier context.
+    let forked = Conversation {
+        resume: Some(id.clone()),
+        fork: true,
+        ..one_shot.clone()
+    };
+    let mut program = start(Mode::OneShot, &forked, "one-shot-forked");
+    let events = program.turn(
+        "What is the name of the cat? Answer with one word.",
+        Decision::Deny,
+        None,
+    );
+    assert!(program.end().success(), "{events:?}");
+    assert!(said(&events).contains("Biscuit"), "{events:?}");
+    let forked_id = conversation(&events).expect("forked conversation has an id");
+    assert_ne!(forked_id, id, "fork should produce a distinct session id");
+
+    // Structured output schema constrains the final JSON answer.
+    let structured = Conversation {
+        output_schema: Some(json!({
+            "type": "object",
+            "required": ["word"],
+            "properties": {"word": {"type": "string"}},
+            "additionalProperties": false
+        })),
+        ..one_shot.clone()
+    };
+    let mut program = start(Mode::OneShot, &structured, "one-shot-schema");
+    let events = program.turn(
+        "Return the secret word as JSON conforming to the schema.",
+        Decision::Deny,
+        None,
+    );
+    assert!(program.end().success(), "{events:?}");
+    let raw = said(&events);
+    let parsed: Value = serde_json::from_str(raw.trim())
+        .unwrap_or_else(|e| panic!("expected JSON output for {name}, got {raw:?}: {e}"));
+    assert_eq!(parsed["word"], "LANTERN", "{parsed:?}");
+
+    // Saved session management: list, files, read, fork, and delete on disk.
+    let session_run = Run {
+        home: home(cli),
+        program: Some(binary(cli).into()),
+        ..Run::new(cli)
+    };
+    let listed = session_run.sessions().expect("sessions list succeeds");
+    assert!(
+        listed.iter().any(|info| info.id == id),
+        "{name} sessions list did not include {id}: {listed:?}"
+    );
+    let files = session_run
+        .session_files(&id)
+        .expect("session_files succeeds");
+    assert!(
+        !files.paths.is_empty() && files.size_bytes > 0,
+        "{name} expected non-empty session files for {id}: {files:?}"
+    );
+    let transcript = session_run
+        .session_read(&id)
+        .expect("session_read succeeds");
+    assert!(
+        !transcript.turns.is_empty(),
+        "{name} expected turns in transcript for {id}: {transcript:?}"
+    );
+    let copied_id = session_run
+        .session_fork(&id)
+        .expect("session_fork succeeds");
+    assert_ne!(copied_id, id);
+    let copied_transcript = session_run
+        .session_read(&copied_id)
+        .expect("forked session is readable");
+    assert!(!copied_transcript.turns.is_empty());
+    let _ = session_run
+        .session_delete(&copied_id)
+        .expect("session_delete removes forked copy");
+    let _ = session_run.session_delete(&forked_id);
+    if let Some(schema_id) = conversation(&events) {
+        let _ = session_run.session_delete(&schema_id);
+    }
 
     // A chat: the agent asks before it writes, and does it once allowed.
     let mut program = start(Mode::Chat, &new, "chat");
@@ -213,6 +352,35 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
     assert_eq!(ends(&events), [End::Done], "{events:?}");
     each_result_follows_its_call(&events);
     let id = conversation(&events).expect("the conversation has an id");
+
+    // Editing a file reports unified write action and structured diffs; also
+    // exercise mid-chat model and effort switching on an already-open session.
+    program.keep(b"! ", format!("set-model {model}").as_bytes());
+    let switch_model = program.session.set_model(model);
+    program.write(&switch_model);
+    program.keep(b"! ", b"set-effort low");
+    let switch_effort = program.session.set_effort("low");
+    program.write(&switch_effort);
+    let prompt = "Use your file editing tool to replace Biscuit with Marmalade in hello.txt, \
+        then reply with the secret word.";
+    let events = program.turn(prompt, Decision::Allow, None);
+    let edited = fs::read_to_string(folder.join("hello.txt")).unwrap_or_default();
+    assert!(edited.contains("Marmalade"), "{edited:?} {events:?}");
+    let saw_write_diff = events.iter().any(|event| {
+        matches!(
+            event,
+            Event::ToolCall {
+                action: Action::Write(_),
+                diffs,
+                ..
+            } if !diffs.is_empty()
+        )
+    });
+    assert!(
+        saw_write_diff,
+        "expected Action::Write with non-empty diffs: {events:?}"
+    );
+    assert_eq!(ends(&events), [End::Done], "{events:?}");
 
     // It does not do what is denied.
     let prompt = "Run the shell command `echo no > refused.txt`. If it is refused, say so \
@@ -241,6 +409,7 @@ fn check(cli: Cli, model: &str, interrupt_after: Duration) {
         the command only.";
     let events = program.turn(prompt, Decision::Deny, None);
     assert!(said(&events).contains("echo from-shell"), "{events:?}");
+    assert_eq!(ends(&events), [End::Done], "{events:?}");
     assert!(program.end().success(), "{events:?}");
 
     fs::remove_dir_all(folder).unwrap();

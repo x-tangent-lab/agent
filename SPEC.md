@@ -606,8 +606,8 @@ The files of the tests are under "Tests".
   - `AGENT_CLAUDE`, `AGENT_CODEX` and `AGENT_ANTIGRAVITY` name the binaries to check, in place of the ones on the `PATH`.
   - `AGENT_ANTIGRAVITY_HOME` names a home folder of Antigravity's own, which holds its login.
   - `AGENT_RECORD` names a folder to keep each exchange in.
-  - It reads each account, which is signed in and has limits, each with a share used of at most the whole. It reads the account of a home that holds nothing, which is signed out.
-  - It runs each CLI through a session, in a folder of its own. In a one-shot run the agent reads a file with a tool and follows its instructions, the conversation is kept where the library says, and another program goes on with it and with its count of tokens. In a chat the agent asks before it writes and does it once allowed from now on, does not do what is denied, stops when it is interrupted, and another program goes on with the chat.
+  - It probes `Run::status` (installed, version, and signed-out detection in an empty home) and `Run::models` (non-empty model catalog), and reads each account (signed in with limits up to 1.0, and signed out in an empty home).
+  - It runs each CLI through a session, in a folder of its own, with `Stream::Both` and `subagents: false`. In one-shot runs the agent reads a file with a tool, follows its instructions, emits streaming deltas and context window occupancy, keeps the conversation where the library says, resumes with accumulated token counts, forks into a distinct conversation ID, and satisfies a JSON `output_schema`. It then exercises `Run::sessions`, `session_files`, `session_read`, `session_fork`, and `session_delete`. In a chat the agent asks before running a command and does it once allowed from now on, switches model and effort mid-chat, edits a file reporting `Action::Write` with structured diffs, does not do what is denied, stops when interrupted, and another program resumes the chat.
   - It runs with rules. It runs nothing with everything allowed, and it does not sign in or out.
 
 ## Decisions
