@@ -77,9 +77,9 @@ How each CLI is set to ask before everything:
 
 | | How it asks | Searching the web | Subagents |
 |---|---|---|---|
-| Claude Code | A rule of its settings that asks before any tool, given for the run. The settings of the working folder are not loaded. | It asks. | On or off: `--disallowed-tools=Agent,TaskStop` unless allowed, and `can_use_tool` denies them if asked. |
+| Claude Code | A rule of its settings that asks before any tool, given for the run. The settings of the working folder are not loaded. | It asks. | On or off: `--disallowed-tools=Agent,Task,TaskStop,ListAgents,SendMessage,Workflow` unless allowed, and `can_use_tool` denies them if asked. |
 | Codex | Its policy for a folder that it does not trust, which asks before every command and every change of a file, and its sandbox off, so that what is allowed does all it does. | On or off. | On or off (`multi_agent` and `multi_agent_v2` disabled unless allowed). |
-| Antigravity | Its strict mode, in a file of its home folder. | A hook, in another file of its home folder, stops each search unless the agent may search. | A hook in `.gemini/config/hooks.json` stops subagent tools unless allowed, and `session/request_permission` denies them too. |
+| Antigravity | Its strict mode, in a file of its home folder, plus hooks that block `schedule` and `manage_task` `send_input` when restricted. | A hook, in another file of its home folder, stops each search unless the agent may search. | A hook in `.gemini/config/hooks.json` stops subagent tools unless allowed, and `session/request_permission` denies them too. |
 
 ## The command
 

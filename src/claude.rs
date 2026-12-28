@@ -81,7 +81,7 @@ fn arguments(conversation: &Conversation) -> Vec<String> {
         arguments.push(format!("--json-schema={schema}"));
     }
     if !conversation.permissions.subagents() {
-        arguments.push("--disallowed-tools=Agent,TaskStop".to_owned());
+        arguments.push(format!("--disallowed-tools={}", SUBAGENT_TOOLS.join(",")));
     }
     arguments.extend(options(conversation));
     arguments
@@ -138,8 +138,15 @@ pub(crate) fn options(conversation: &Conversation) -> Vec<String> {
     args
 }
 
-/// Tools that start or stop a subagent in Claude Code.
-const SUBAGENT_TOOLS: [&str; 2] = ["Agent", "TaskStop"];
+/// Tools that start, message, list, or stop subagents and workflows in Claude Code.
+const SUBAGENT_TOOLS: [&str; 6] = [
+    "Agent",
+    "Task",
+    "TaskStop",
+    "ListAgents",
+    "SendMessage",
+    "Workflow",
+];
 
 /// The action that the use of a tool stands for, or `None` for a tool that
 /// acts on nothing outside the conversation.
@@ -158,7 +165,8 @@ pub(crate) fn action(tool: &str, input: &Value) -> Option<Action> {
         // output, and starting or stopping a subagent, whose own tools ask in
         // their turn when subagents are allowed.
         "ToolSearch" | "TodoWrite" | "EnterPlanMode" | "ExitPlanMode" | "Skill"
-        | "StructuredOutput" | "Agent" | "TaskStop" => return None,
+        | "StructuredOutput" => return None,
+        _ if SUBAGENT_TOOLS.contains(&tool) => return None,
         "ReadMcpResourceTool" | "ListMcpResourcesTool" => {
             let server = text(input, "server");
             if server.is_empty() {
