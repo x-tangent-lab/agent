@@ -15,7 +15,7 @@ A session:
 - Hold what a program cannot take yet, and give it once it can: a message for a Codex thread or an Antigravity session that is not open, an interrupt for a turn that has not started.
 - Tell the caller of a one-shot run when to close the program's input: once the turn has ended.
 - Deny by itself, in a one-shot run, what the rules ask for: nobody is there to answer.
-- Refuse at once a request of the program that is not for a permission, so that the program never waits for an answer that will not come.
+- Refuse at once a request of the program that is neither a permission nor a user question, so that the program never waits for an answer that will not come.
 - Say what the program of a CLI needs around it, whoever starts it: subscription and API destinations, API-key env vars, login file, conversations folder, settings and state paths under the home folder, auto-update disabling env, and variables stripped for isolated home folders (including desktop keyring isolation for Antigravity).
 - Manage saved sessions uniformly across all three CLIs: list saved sessions, read normalized transcripts (`Turn` / `Message` / `Event`), inspect exact on-disk files and disk usage, fork a saved session, and delete it cleanly.
 - Probe CLI installation, `--version`, and authentication mode (subscription first; pay-as-you-go API keys allowed and compatible with a discouragement warning).
@@ -49,7 +49,7 @@ It speaks to each CLI in two modes: a chat, of many turns, with permissions and 
 
 Each CLI also has a form for one prompt, which the crate does not use, so that a one-shot run goes as a chat does: Claude Code's print mode takes the prompt as plain text, Codex has `codex exec`, and Antigravity has `agy --print`.
 
-A third mode is the CLI's own screen, as when a person starts it in a terminal: a run opens it in the terminal of the caller, with the model, the instructions, the effort and the conversation to resume or fork, and the person types and answers there. The rules do not apply to it, since the library sees nothing of it: the CLI asks the person, as it is set to. Antigravity's screen has no place for instructions, and the run refuses them.
+A third mode is the CLI's own screen, as when a person starts it in a terminal: a run opens it in the terminal of the caller, with the model, the instructions, the effort, the MCP servers and the conversation to resume or fork, and the person types and answers there. The rules do not apply to it, since the library sees nothing of it: the CLI asks the person, as it is set to. Antigravity's screen has no place for instructions, forking a resumed conversation, or attached MCP servers, and the run refuses them.
 
 An errand goes through these programs:
 
@@ -63,23 +63,23 @@ Claude Code and Codex also cancel the login on their servers when they sign out,
 
 What the agent may do without asking is everything, or what rules decide:
 
-- **Everything:** every action and every tool, without asking, searching the web included.
-- **Rules**, and whether the agent may search the web. With no rule, it may do nothing, not even read the files of its folder. A rule names a kind of action, a target if it wants one, and a decision: allow, ask or deny. A rule that has no target covers every action of its kind.
+- **Everything:** every action and every tool, without asking, searching the web and spawning subagents included.
+- **Rules**, and whether the agent may search the web or spawn subagents. With no rule, it may do nothing, not even read the files of its folder. A rule names a kind of action, a target if it wants one, and a decision: allow, ask or deny. A rule that has no target covers every action of its kind.
   - **Read** and **write**: a path, which covers that file, or that folder and all it holds. One that has no root starts at the folder of the conversation.
   - **Command**: the first words of a command. A command is covered by its words only when it is plain: words alone, with nothing that a shell reads as an operator, a redirection or an expansion. Any other command is covered only by a rule that has no words, and is asked at least when a rule with words denies or asks, since it may run those words. A command that runs another, such as `env` or `xargs`, is covered by its own first words.
   - **Fetch**: a domain, which covers its subdomains too. A URL that holds a backslash, a space, a control character, multiple `@` in its authority or malformed brackets is asked when a domain rule denies or asks, since programs read such a URL in different ways.
   - **MCP**: a server, or one tool of it.
-- **What decides:** where several rules cover an action, the strictest decides, whatever their order: deny, then ask, then allow. What no rule covers is asked. Looking through a folder counts the rules on what it holds too: a folder that holds a denied file may not be searched. A search of the web is allowed or denied, never asked, since some CLIs cannot ask before one.
+- **What decides:** where several rules cover an action, the strictest decides, whatever their order: deny, then ask, then allow. What no rule covers is asked. Looking through a folder counts the rules on what it holds too: a folder that holds a denied file may not be searched. A search of the web and spawning subagents are each allowed or denied, never asked, since some CLIs cannot ask before them.
 - **Asked:** in a chat the caller answers, and in a one-shot run the session denies. A request names its action: to read a file, to look through a folder, to write files, to run a command, to fetch a URL, to use a tool of an MCP server, or to use another tool of the CLI, by its name. The tool and its input, as the CLI names them, come with it. An answer that allows from now on allows the same action again, for as long as the session lasts. An action that does not name what it acts on, such as the use of another tool of the CLI, is allowed this once.
-- **The CLI's own:** the session allows by itself what a CLI does that acts on nothing outside the conversation, such as loading the description of a tool, keeping a list of what to do, or starting a subagent, whose own actions are asked in their turn.
+- **The CLI's own:** the session allows by itself what a CLI does that acts on nothing outside the conversation, such as loading the description of a tool, keeping a list of what to do, or (when `subagents` is allowed) starting a subagent, whose own actions are asked in their turn.
 
 How each CLI is set to ask before everything:
 
-| | How it asks | Searching the web |
-|---|---|---|
-| Claude Code | A rule of its settings that asks before any tool, given for the run. The settings of the working folder are not loaded. | It asks. |
-| Codex | Its policy for a folder that it does not trust, which asks before every command and every change of a file, and its sandbox off, so that what is allowed does all it does. | On or off. |
-| Antigravity | Its strict mode, in a file of its home folder. | A hook, in another file of its home folder, stops each search unless the agent may search. |
+| | How it asks | Searching the web | Subagents |
+|---|---|---|---|
+| Claude Code | A rule of its settings that asks before any tool, given for the run. The settings of the working folder are not loaded. | It asks. | On or off: `--disallowed-tools=Agent,TaskStop` unless allowed, and `can_use_tool` denies them if asked. |
+| Codex | Its policy for a folder that it does not trust, which asks before every command and every change of a file, and its sandbox off, so that what is allowed does all it does. | On or off. | On or off (`multi_agent` and `multi_agent_v2` disabled unless allowed). |
+| Antigravity | Its strict mode, in a file of its home folder. | A hook, in another file of its home folder, stops each search unless the agent may search. | A hook in `.gemini/config/hooks.json` stops subagent tools unless allowed, and `session/request_permission` denies them too. |
 
 ## The command
 
