@@ -191,25 +191,57 @@ pub(crate) fn signed_out(heard: &Heard, succeeded: bool) -> Result<Outcome, Stri
 /// `2026-12-03T07:14:07Z` or `2026-11-28T10:20:00.18+00:00`. A fraction of a
 /// second is dropped.
 pub(crate) fn seconds(time: &str) -> Option<u64> {
-    let number = |at: usize, length: usize| time.get(at..at + length)?.parse::<i64>().ok();
+    let number = |at: usize, length: usize| {
+        let slice = time.get(at..at + length)?;
+        if !slice.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        slice.parse::<i64>().ok()
+    };
     let separators = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
     let separated = separators
         .iter()
         .all(|(at, byte)| time.as_bytes().get(*at) == Some(byte));
     let (year, month, day) = (number(0, 4)?, number(5, 2)?, number(8, 2)?);
     let (hour, minute, second) = (number(11, 2)?, number(14, 2)?, number(17, 2)?);
-    let zone = time
-        .get(19..)?
-        .trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let rest = time.get(19..)?;
+    let zone = match rest.strip_prefix('.') {
+        Some(fraction) => {
+            let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 {
+                return None;
+            }
+            &fraction[digits..]
+        }
+        None => rest,
+    };
     let offset = match zone.as_bytes() {
         b"Z" => 0,
         [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
-            let offset = number(time.len() - 5, 2)? * 3600 + number(time.len() - 2, 2)? * 60;
+            let off_h = number(time.len() - 5, 2)?;
+            let off_m = number(time.len() - 2, 2)?;
+            if !(0..=23).contains(&off_h) || !(0..=59).contains(&off_m) {
+                return None;
+            }
+            let offset = off_h * 3600 + off_m * 60;
             if *sign == b'-' { -offset } else { offset }
         }
         _ => return None,
     };
-    if !separated || !(1..=12).contains(&month) {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return None,
+    };
+    if !separated
+        || !(1..=max_day).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
         return None;
     }
     // The days since 1970 of a date of the Gregorian calendar, with years
@@ -430,6 +462,17 @@ mod tests {
             ("2024-03-01T00:00:00+14:00", Some(1_709_200_800)),
             ("2026-12-03 07:14:07Z", None),
             ("2026-13-03T07:14:07Z", None),
+            ("2026-02-29T00:00:00Z", None),
+            ("2026-04-31T00:00:00Z", None),
+            ("2026-02-99T00:00:00Z", None),
+            ("2026-01-01T24:00:00Z", None),
+            ("2026-01-01T00:60:00Z", None),
+            ("2026-01-01T00:00:60Z", None),
+            ("2026-01-01T00:00:00+24:00", None),
+            ("2026-01-01T00:00:00+00:60", None),
+            ("2026-01-01T00:00:00.Z", None),
+            ("2026-01-01T00:00:00123Z", None),
+            ("2026-01-+1T00:00:00Z", None),
             ("2026-12-03T07:14:07", None),
             ("2026-12-03T07:14:07+0100", None),
             ("1969-12-31T23:59:59Z", None),
