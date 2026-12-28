@@ -875,6 +875,7 @@ mod windows {
         SpeakerGone,
         Output(Vec<u8>),
         OutputClosed,
+        Exited(io::Result<ExitStatus>),
         Stop,
     }
 
@@ -904,7 +905,7 @@ mod windows {
 
     pub(crate) fn start_session(
         mut program: Command,
-        mut session: Session,
+        session: Session,
         unwritten: Vec<u8>,
         interactive: bool,
         asked: Receiver<Request>,
@@ -929,34 +930,68 @@ mod windows {
         }
 
         let out_tx = sig_tx.clone();
-        thread::Builder::new()
-            .name("agent stdout".into())
-            .spawn(move || {
-                let mut buf = vec![0; 64 * 1024];
-                loop {
-                    match output.read(&mut buf) {
-                        Ok(n @ 1..) => {
-                            if out_tx.send(Signal::Output(buf[..n].to_vec())).is_err() {
+        let stdout_thread =
+            match thread::Builder::new()
+                .name("agent stdout".into())
+                .spawn(move || {
+                    let mut buf = vec![0; 64 * 1024];
+                    loop {
+                        match output.read(&mut buf) {
+                            Ok(n @ 1..) => {
+                                if out_tx.send(Signal::Output(buf[..n].to_vec())).is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(0) | Err(_) => {
+                                let _ = out_tx.send(Signal::OutputClosed);
                                 break;
                             }
                         }
-                        Ok(0) | Err(_) => {
-                            let _ = out_tx.send(Signal::OutputClosed);
+                    }
+                }) {
+                Ok(handle) => handle,
+                Err(error) => {
+                    let _ = group.end();
+                    return Err(error);
+                }
+            };
+
+        let stdin_thread =
+            match thread::Builder::new()
+                .name("agent stdin".into())
+                .spawn(move || {
+                    for bytes in write_rx {
+                        if input.write_all(&bytes).is_err() {
                             break;
                         }
                     }
+                }) {
+                Ok(handle) => handle,
+                Err(error) => {
+                    let _ = group.end();
+                    drop(write_tx);
+                    let _ = stdout_thread.join();
+                    return Err(error);
                 }
-            })?;
+            };
 
-        thread::Builder::new()
-            .name("agent stdin".into())
+        let Group { mut program, job } = group;
+        let exit_tx = sig_tx.clone();
+        let exit_thread = match thread::Builder::new()
+            .name("agent exit".into())
             .spawn(move || {
-                for bytes in write_rx {
-                    if input.write_all(&bytes).is_err() {
-                        break;
-                    }
-                }
-            })?;
+                let status = program.wait();
+                let _ = exit_tx.send(Signal::Exited(status));
+            }) {
+            Ok(handle) => handle,
+            Err(error) => {
+                job.terminate();
+                drop(write_tx);
+                let _ = stdout_thread.join();
+                let _ = stdin_thread.join();
+                return Err(error);
+            }
+        };
 
         let wake = Wake(sig_tx.clone());
         let stop = Stop(sig_tx);
@@ -965,6 +1000,8 @@ mod windows {
             .spawn(move || {
                 let mut writer = Some(write_tx);
                 let mut bridge = Bridge::new(session, interactive);
+                let mut output_closed = false;
+                let mut exit_status: Option<io::Result<ExitStatus>> = None;
                 let send = |writer: &Option<Sender<Vec<u8>>>, bytes: Vec<u8>| {
                     if !bytes.is_empty()
                         && let Some(tx) = writer
@@ -999,11 +1036,40 @@ mod windows {
                         Signal::Output(bytes) => {
                             send(&writer, bridge.read_output(&bytes, &events));
                         }
-                        Signal::OutputClosed => break,
+                        Signal::OutputClosed => {
+                            output_closed = true;
+                            if exit_status.is_some() {
+                                break;
+                            }
+                        }
+                        Signal::Exited(status) => {
+                            exit_status = Some(status);
+                            writer = None;
+                            // The main process has already exited and been
+                            // reaped; terminate the job so any descendant
+                            // holding stdout open is killed while buffered
+                            // output finishes draining.
+                            job.terminate();
+                            if output_closed {
+                                break;
+                            }
+                        }
                     }
                 }
                 drop(writer);
-                group.end()
+                job.terminate();
+                let _ = stdout_thread.join();
+                let _ = stdin_thread.join();
+                let _ = exit_thread.join();
+                if let Some(status) = exit_status {
+                    return status;
+                }
+                while let Ok(signal) = sig_rx.try_recv() {
+                    if let Signal::Exited(status) = signal {
+                        return status;
+                    }
+                }
+                Err(io::Error::other("the program exit status was lost"))
             })?;
         Ok((wake, stop, carrier))
     }

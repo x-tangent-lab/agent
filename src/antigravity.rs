@@ -140,7 +140,14 @@ fn files(search: bool, subagents: bool) -> Vec<(PathBuf, Vec<u8>)> {
     let settings = json!({"toolPermission": "strict"});
     let stop = |matcher: &str, reason: &str| {
         let denied = json!({"decision": "deny", "reason": reason});
-        let hook = json!({"type": "command", "command": format!("echo '{denied}'")});
+        // POSIX shells strip single quotes around JSON; `cmd.exe` on Windows
+        // prints single quotes literally, so omit them there.
+        let command = if cfg!(windows) {
+            format!("echo {denied}")
+        } else {
+            format!("echo '{denied}'")
+        };
+        let hook = json!({"type": "command", "command": command});
         json!({"PreToolUse": [{"matcher": matcher, "hooks": [hook]}]})
     };
     let mut hooks = serde_json::Map::new();
