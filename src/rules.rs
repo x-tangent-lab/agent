@@ -179,13 +179,13 @@ impl Permissions {
             Action::Command(line) => match plain(line) {
                 Some(words) => ruled(&|covers| match covers {
                     Covers::Command(None) => true,
-                    Covers::Command(Some(first)) => words.starts_with(first),
+                    Covers::Command(Some(first)) => !first.is_empty() && words.starts_with(first),
                     _ => false,
                 }),
                 None => {
                     let wary = rules.iter().any(|rule| {
                         rule.decision != Ruling::Allow
-                            && matches!(rule.covers, Covers::Command(Some(_)))
+                            && matches!(&rule.covers, Covers::Command(Some(first)) if !first.is_empty())
                     });
                     let covered = ruled(&|covers| matches!(covers, Covers::Command(None)));
                     covered.max(wary.then_some(Ruling::Ask))
@@ -197,7 +197,8 @@ impl Permissions {
                     Covers::Fetch(Some(domain)) => {
                         let domain = domain.strip_suffix('.').unwrap_or(domain);
                         let domain = domain.to_ascii_lowercase();
-                        host == domain || host.ends_with(&format!(".{domain}"))
+                        !domain.is_empty()
+                            && (host == domain || host.ends_with(&format!(".{domain}")))
                     }
                     _ => false,
                 }),

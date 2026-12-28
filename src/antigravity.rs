@@ -104,11 +104,17 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
     }
 }
 
-/// The arguments that open its screen for a conversation. It has no place
-/// there for instructions.
+/// The arguments that open its screen for a conversation. Its screen has no
+/// place for instructions, conversation forking, or attached MCP servers.
 pub(crate) fn screen(conversation: &Conversation) -> Result<Vec<String>, String> {
     if conversation.instructions.is_some() {
         return Err("Antigravity's screen takes no instructions".into());
+    }
+    if conversation.fork && conversation.resume.is_some() {
+        return Err("Antigravity's screen cannot fork a conversation".into());
+    }
+    if !conversation.mcp_servers.is_empty() {
+        return Err("Antigravity's screen takes no MCP servers".into());
     }
     let options = [
         ("--model", &conversation.model),
@@ -763,7 +769,13 @@ impl Chat for Sessions {
         self.set_option("thought_level", effort)
     }
 
-    fn read(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>) {
+    fn read(
+        &mut self,
+        message: &Value,
+        events: &mut Vec<Event>,
+        replies: &mut Vec<Value>,
+        _cancelled: &mut Vec<String>,
+    ) {
         match (message.get("method"), message.get("id")) {
             (Some(_), Some(_)) => self.hear_request(message, events, replies),
             (Some(_), None) => self.hear_news(message, events),

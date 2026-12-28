@@ -99,8 +99,55 @@ pub(crate) fn screen(conversation: &Conversation) -> Vec<String> {
             arguments.push(format!("--config={key}={}", json!(value)));
         }
     }
+    if !conversation.mcp_servers.is_empty() {
+        arguments.push(format!(
+            "--config=mcp_servers={}",
+            toml_mcp_servers(&conversation.mcp_servers)
+        ));
+    }
     arguments.extend(conversation.resume.clone());
     arguments
+}
+
+fn toml_string(value: &str) -> String {
+    json!(value).to_string()
+}
+
+fn toml_map(map: &BTreeMap<String, String>) -> String {
+    let entries: Vec<String> = map
+        .iter()
+        .map(|(k, v)| format!("{}={}", toml_string(k), toml_string(v)))
+        .collect();
+    format!("{{{}}}", entries.join(","))
+}
+
+fn toml_mcp_servers(servers: &BTreeMap<String, McpServer>) -> String {
+    let entries: Vec<String> = servers
+        .iter()
+        .map(|(name, server)| {
+            let mut fields = Vec::new();
+            match server {
+                McpServer::Stdio { command, args, env } => {
+                    fields.push(format!("command={}", toml_string(command)));
+                    if !args.is_empty() {
+                        let items: Vec<String> = args.iter().map(|a| toml_string(a)).collect();
+                        fields.push(format!("args=[{}]", items.join(",")));
+                    }
+                    if !env.is_empty() {
+                        fields.push(format!("env={}", toml_map(env)));
+                    }
+                }
+                McpServer::Http { url, headers } => {
+                    fields.push(format!("url={}", toml_string(url)));
+                    if !headers.is_empty() {
+                        fields.push(format!("http_headers={}", toml_map(headers)));
+                    }
+                }
+            }
+            format!("{}={{{}}}", toml_string(name), fields.join(","))
+        })
+        .collect();
+    format!("{{{}}}", entries.join(","))
 }
 
 /// The id of the request that starts the exchange.
@@ -375,7 +422,13 @@ impl Threaded {
     }
 
     /// Reads something the server tells.
-    fn hear_news(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>) {
+    fn hear_news(
+        &mut self,
+        message: &Value,
+        events: &mut Vec<Event>,
+        replies: &mut Vec<Value>,
+        cancelled: &mut Vec<String>,
+    ) {
         let params = &message["params"];
         let method = text(message, "method");
         let understood = match method {
@@ -449,6 +502,7 @@ impl Threaded {
                 let id = params["requestId"].to_string();
                 self.asked.remove(&id);
                 self.questions.remove(&id);
+                cancelled.push(id);
                 false
             }
             _ => false,
@@ -630,10 +684,16 @@ impl Chat for Threaded {
         Vec::new()
     }
 
-    fn read(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>) {
+    fn read(
+        &mut self,
+        message: &Value,
+        events: &mut Vec<Event>,
+        replies: &mut Vec<Value>,
+        cancelled: &mut Vec<String>,
+    ) {
         match (message.get("method"), message.get("id")) {
             (Some(_), Some(_)) => self.hear_request(message, events, replies),
-            (Some(_), None) => self.hear_news(message, events, replies),
+            (Some(_), None) => self.hear_news(message, events, replies, cancelled),
             (None, Some(_)) => self.hear_answer(message, events, replies),
             (None, None) => events.push(Event::Other(message.clone())),
         }

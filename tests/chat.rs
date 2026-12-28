@@ -1828,6 +1828,12 @@ fn mcp_servers_fork_output_schema_and_antigravity_screen_effort() {
     let codex_screen = Cli::Codex.screen(&conv).unwrap();
     assert_eq!(codex_screen[0], "fork");
     assert_eq!(codex_screen.last().map(String::as_str), Some("orig"));
+    assert!(codex_screen.iter().any(|arg| {
+        arg == concat!(
+            r#"--config=mcp_servers={"local"={command="npx",args=["-y","srv"],env={"K"="V"}},"#,
+            r#""remote"={url="https://example.com/mcp",http_headers={"X-Auth"="tok"}}}"#
+        )
+    }));
 
     // Antigravity: session/fork, ACP mcpServers array, schema in systemPrompt.append,
     // and screen supports --effort while still rejecting instructions.
@@ -1871,6 +1877,103 @@ fn mcp_servers_fork_output_schema_and_antigravity_screen_effort() {
         ]
     );
     assert!(Cli::Antigravity.screen(&conv).is_err());
+    // Forking a resumed session or attaching MCP servers fails loudly on Antigravity's screen.
+    let agy_screen_fork = Conversation {
+        resume: Some("s1".into()),
+        fork: true,
+        ..Conversation::default()
+    };
+    assert!(matches!(
+        Cli::Antigravity.screen(&agy_screen_fork),
+        Err(agent::Error::UnsupportedScreen {
+            cli: Cli::Antigravity,
+            ..
+        })
+    ));
+    // `fork: true` without `resume` has no effect and is accepted.
+    let agy_screen_new_fork = Conversation {
+        fork: true,
+        ..Conversation::default()
+    };
+    assert!(
+        Cli::Antigravity
+            .screen(&agy_screen_new_fork)
+            .unwrap()
+            .is_empty()
+    );
+    let agy_screen_mcp = Conversation {
+        mcp_servers: conv.mcp_servers.clone(),
+        ..Conversation::default()
+    };
+    assert!(matches!(
+        Cli::Antigravity.screen(&agy_screen_mcp),
+        Err(agent::Error::UnsupportedScreen {
+            cli: Cli::Antigravity,
+            ..
+        })
+    ));
+}
+
+/// Answering a request that the CLI already cancelled never writes a reply
+/// and never records `AllowAlways` for future identical actions.
+#[test]
+fn cancelled_requests_do_not_grant_allow_always() {
+    // Claude Code: control_cancel_request
+    let mut claude = chat(Cli::ClaudeCode);
+    let ask = |id: &str| {
+        json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm -r build"}}
+        })
+    };
+    let (events, _) = read(&mut claude, ask("c1"));
+    assert_eq!(asks(&events), ["c1"]);
+    let _ = read(
+        &mut claude,
+        json!({"type": "control_cancel_request", "request_id": "c1"}),
+    );
+    assert!(claude.answer("c1", Decision::AllowAlways).is_empty());
+    // A subsequent identical request must still ask the caller.
+    let (events, replies) = read(&mut claude, ask("c2"));
+    assert_eq!(asks(&events), ["c2"]);
+    assert!(replies.is_empty());
+
+    // Codex: serverRequest/resolved
+    let mut codex = chat(Cli::Codex);
+    let ask_codex = |id: u64| {
+        json!({
+            "id": id,
+            "method": "item/commandExecution/requestApproval",
+            "params": {"command": "/bin/sh -lc 'rm -r build'"}
+        })
+    };
+    let (events, _) = read(&mut codex, ask_codex(10));
+    assert_eq!(asks(&events), ["10"]);
+    let _ = read(
+        &mut codex,
+        json!({"method": "serverRequest/resolved", "params": {"requestId": 10}}),
+    );
+    assert!(codex.answer("10", Decision::AllowAlways).is_empty());
+    let (events, replies) = read(&mut codex, ask_codex(11));
+    assert_eq!(asks(&events), ["11"]);
+    assert!(replies.is_empty());
+
+    // MissingHome formats human-readable CLI names.
+    assert!(
+        agent::Error::MissingHome {
+            cli: Cli::ClaudeCode
+        }
+        .to_string()
+        .starts_with("Claude Code needs a home folder")
+    );
+    assert!(
+        agent::Error::MissingHome {
+            cli: Cli::Antigravity
+        }
+        .to_string()
+        .starts_with("Antigravity needs a home folder")
+    );
 }
 
 /// Multimodal messages with text and inline images encode into each CLI's

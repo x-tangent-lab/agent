@@ -52,11 +52,18 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::MissingHome { cli } => write!(
-                f,
-                "{cli:?} needs a home folder of its own, where its settings take the place of the \
-                 ones there"
-            ),
+            Error::MissingHome { cli } => {
+                let name = match cli {
+                    Cli::ClaudeCode => "Claude Code",
+                    Cli::Codex => "Codex",
+                    Cli::Antigravity => "Antigravity",
+                };
+                write!(
+                    f,
+                    "{name} needs a home folder of its own, where its settings take the place of \
+                     the ones there"
+                )
+            }
             Error::UnsupportedScreen { reason, .. } | Error::ErrandFailed(reason) => {
                 f.write_str(reason)
             }
@@ -666,9 +673,16 @@ pub(crate) trait Chat {
     /// Whether the program counts the tokens of each turn, which the
     /// session adds up, rather than those of the whole conversation.
     fn counts_turns(&self) -> bool;
-    /// Reads one message of the program: the events it stands for, and the
-    /// messages to write back.
-    fn read(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>);
+    /// Reads one message of the program: the events it stands for, the
+    /// messages to write back, and any pending request ids the program
+    /// cancelled.
+    fn read(
+        &mut self,
+        message: &Value,
+        events: &mut Vec<Event>,
+        replies: &mut Vec<Value>,
+        cancelled: &mut Vec<String>,
+    );
 }
 
 impl Session {
@@ -815,7 +829,7 @@ impl Session {
         // What was kept holds no end of line: the search starts after it.
         let mut searched = self.unread.len();
         self.unread.extend_from_slice(bytes);
-        let (mut events, mut replies) = (Vec::new(), Vec::new());
+        let (mut events, mut replies, mut cancelled) = (Vec::new(), Vec::new(), Vec::new());
         let mut start = 0;
         while let Some(length) = self.unread[searched..]
             .iter()
@@ -828,7 +842,9 @@ impl Session {
                 continue;
             }
             match serde_json::from_slice::<Value>(line) {
-                Ok(message) => self.chat.read(&message, &mut events, &mut replies),
+                Ok(message) => self
+                    .chat
+                    .read(&message, &mut events, &mut replies, &mut cancelled),
                 Err(_) => {
                     let line = String::from_utf8_lossy(line).into_owned();
                     events.push(Event::Other(Value::String(line)));
@@ -887,6 +903,10 @@ impl Session {
             }
             _ => true,
         });
+        for id in &cancelled {
+            self.asked.remove(id);
+            self.questions.remove(id);
+        }
         Reading {
             events,
             reply: lines(&replies),

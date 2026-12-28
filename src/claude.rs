@@ -312,7 +312,13 @@ impl Chat for Streaming {
         })]
     }
 
-    fn read(&mut self, message: &Value, events: &mut Vec<Event>, replies: &mut Vec<Value>) {
+    fn read(
+        &mut self,
+        message: &Value,
+        events: &mut Vec<Event>,
+        replies: &mut Vec<Value>,
+        cancelled: &mut Vec<String>,
+    ) {
         let id = text(message, "request_id");
         match text(message, "type") {
             "control_request" => {
@@ -356,6 +362,9 @@ impl Chat for Streaming {
             "control_cancel_request" => {
                 self.asked.remove(id);
                 self.questions.remove(id);
+                if !id.is_empty() {
+                    cancelled.push(id.to_owned());
+                }
                 events.push(Event::Other(message.clone()));
             }
             kind => {

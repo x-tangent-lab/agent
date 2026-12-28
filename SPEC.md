@@ -285,8 +285,8 @@ Each CLI is set to ask before everything it does, whatever the permissions. The 
 | | The arguments of its screen |
 |---|---|
 | Claude Code | Those of the conversation: `--resume=<id>`, `--fork-session` (when `fork` is set), `--append-system-prompt=<text>`, `--model=<name>`, `--effort=<level>`, and `--mcp-config=<json>` + `--strict-mcp-config` when MCP servers are given |
-| Codex | `resume` (or `fork` when `fork` is set) and the id for a conversation that is resumed, `--model=<name>`, and the settings `--config=model_reasoning_effort=<level>` and `--config=developer_instructions=<text>`, each value between quotes as JSON writes a text |
-| Antigravity | `--model=<name>`, `--effort=<level>`, and `--conversation=<id>`. Its screen has no place for instructions, and a run that has them is refused: "Antigravity's screen takes no instructions". |
+| Codex | `resume` (or `fork` when `fork` is set) and the id for a conversation that is resumed, `--model=<name>`, the settings `--config=model_reasoning_effort=<level>` and `--config=developer_instructions=<text>` (each value between quotes as JSON writes a text), and `--config=mcp_servers={...}` as a TOML inline table when MCP servers are given |
+| Antigravity | `--model=<name>`, `--effort=<level>`, and `--conversation=<id>`. Its screen has no place for instructions, forking a resumed conversation, or attached MCP servers, and a run with any of those is refused with `UnsupportedScreen`. |
 
 ### Model and effort discovery
 
