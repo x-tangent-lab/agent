@@ -329,3 +329,78 @@ fn status_reports_installation_version_and_auth_modes() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Concurrent Antigravity runs sharing one home folder write `settings.json`
+/// and `hooks.json` atomically so no reader observes truncated JSON and no
+/// temporary files are left behind.
+#[cfg(unix)]
+#[test]
+fn concurrent_antigravity_home_writes_are_atomic() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::thread;
+
+    let home = env::temp_dir().join(format!("agent-atomic-home-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+
+    let fake_agy = home.join("fake-agy");
+    fs::write(
+        &fake_agy,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+h = os.environ["HOME"]
+for rel in (".gemini/antigravity-cli/settings.json", ".gemini/config/hooks.json"):
+    with open(os.path.join(h, rel), "r", encoding="utf-8") as f:
+        json.load(f)
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+    elif m == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s1"}}), flush=True)
+    elif m == "session/set_config_option":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+    elif m == "session/prompt":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_agy, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let home = home.clone();
+            let fake_agy = fake_agy.clone();
+            thread::spawn(move || {
+                let mut r = Run::new(Cli::Antigravity);
+                r.program = Some(fake_agy);
+                r.home = Some(home);
+                r.prompt = Some("ping".into());
+                r.conversation.permissions = agent::Permissions::Restricted {
+                    rules: Vec::new(),
+                    search: i % 2 == 0,
+                    subagents: i % 3 == 0,
+                };
+                let (_speaker, mut running) = r.start().unwrap();
+                let events: Vec<Event> = running.by_ref().collect();
+                assert!(events.contains(&Event::Ended(End::Done)), "{events:?}");
+                assert!(running.ended().unwrap().success());
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+
+    // No `.tmp.` files remain in either directory.
+    for rel in [".gemini/antigravity-cli", ".gemini/config"] {
+        for entry in fs::read_dir(home.join(rel)).unwrap() {
+            let name = entry.unwrap().file_name();
+            let name = name.to_string_lossy();
+            assert!(!name.contains(".tmp."), "leaked temp file: {name}");
+        }
+    }
+    let _ = fs::remove_dir_all(&home);
+}

@@ -8,8 +8,10 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -175,11 +177,7 @@ impl Run {
                 return Err(Error::MissingHome { cli: self.cli });
             };
             for (path, content) in session.files() {
-                let path = home.join(path);
-                if let Some(folder) = path.parent() {
-                    fs::create_dir_all(folder)?;
-                }
-                fs::write(path, content)?;
+                write_atomic(&home.join(path), content)?;
             }
         }
         let (requests, asked) = mpsc::channel();
@@ -657,6 +655,50 @@ fn acp_rpc(method: &str, params: Value) -> Vec<Value> {
         }),
         json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
     ]
+}
+
+/// Writes `content` to `path` atomically by creating a unique temporary file
+/// in the same directory and renaming it into place. Skips rewriting when
+/// `path` already holds identical bytes.
+fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
+    if let Ok(existing) = fs::read(path)
+        && existing == content
+    {
+        return Ok(());
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let pid = std::process::id();
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{name}.tmp.{pid}.{seq}"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(mut file) => {
+                let written = file.write_all(content).and_then(|()| file.flush());
+                drop(file);
+                if let Err(error) = written {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(error);
+                }
+                if let Err(error) = fs::rename(&tmp, path) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(error);
+                }
+                return Ok(());
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn last_line(bytes: &[u8]) -> String {
