@@ -219,6 +219,16 @@ fn codex_session_parsing_and_footprint() {
             size_bytes: 3,
         }
     );
+    // Partial substrings like the year or prefix must not match unrelated rollouts.
+    for unrelated in ["2026", "rollout", "aaaa", "ddddddddddd"] {
+        assert!(
+            session_files(Cli::Codex, &home, unrelated)
+                .unwrap()
+                .paths
+                .is_empty(),
+            "unexpected match for {unrelated:?}"
+        );
+    }
 
     let list_resp = json!({
         "id": 1,
@@ -424,6 +434,104 @@ fn antigravity_session_parsing_and_footprint() {
             }),
         ]
     );
+
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// Session helpers never follow symlinks during footprint inspection, listing,
+/// forking, or deletion, preventing symlink cycles and outside-home traversal.
+#[cfg(unix)]
+#[test]
+fn session_operations_ignore_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let home = temp_home("symlinks");
+    let outside = temp_home("symlinks-outside");
+    let secret = outside.join("secret.txt");
+    fs::write(&secret, "top-secret").unwrap();
+
+    // Codex symlink loop inside .codex/sessions must not loop or match.
+    let codex_dir = home.join(".codex/sessions/2026/12/07");
+    fs::create_dir_all(&codex_dir).unwrap();
+    let id = "33333333-3333-4333-8333-333333333333";
+    symlink(&codex_dir, codex_dir.join("loop")).unwrap();
+    symlink(&secret, codex_dir.join(format!("rollout-2026-{id}.jsonl"))).unwrap();
+    assert!(
+        session_files(Cli::Codex, &home, id)
+            .unwrap()
+            .paths
+            .is_empty()
+    );
+
+    // Claude symlinked project, session, or subdir entries are never followed,
+    // copied on fork, or deleted outside `home`.
+    #[cfg(feature = "run")]
+    {
+        let proj = home.join(".claude/projects/-work-demo");
+        fs::create_dir_all(&proj).unwrap();
+        let line = json!({
+            "type": "user",
+            "sessionId": id,
+            "cwd": "/work/demo",
+            "timestamp": "2026-12-01T10:00:00Z",
+            "message": {"role": "user", "content": "Hello"}
+        });
+        fs::write(proj.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+        fs::create_dir_all(proj.join(id)).unwrap();
+        symlink(&secret, proj.join(id).join("link.txt")).unwrap();
+        symlink(&outside, proj.join(id).join("outside-dir")).unwrap();
+        fs::create_dir_all(home.join(".claude/file-history")).unwrap();
+        symlink(&outside, home.join(format!(".claude/file-history/{id}"))).unwrap();
+
+        let mut run = Run::new(Cli::ClaudeCode);
+        run.home = Some(home.clone());
+        let forked = run.session_fork(id).unwrap();
+        assert!(!proj.join(&forked).join("link.txt").exists());
+        assert!(!proj.join(&forked).join("outside-dir").exists());
+        run.session_delete(id).unwrap();
+        assert!(secret.exists(), "outside file must never be deleted");
+    }
+
+    let _ = fs::remove_dir_all(&home);
+    let _ = fs::remove_dir_all(&outside);
+}
+
+/// Codex `Run::sessions` follows `nextCursor` across pages until exhausted.
+#[cfg(all(unix, feature = "run"))]
+#[test]
+fn codex_sessions_paginates_across_cursors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = temp_home("codex-pages");
+    let script = home.join("fake-codex");
+    fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({"id": msg["id"], "result": {}}), flush=True)
+    elif msg.get("method") == "thread/list":
+        cursor = msg.get("params", {}).get("cursor")
+        if cursor is None:
+            res = {"data": [{"id": "t1", "name": "First"}], "nextCursor": "p2"}
+        elif cursor == "p2":
+            res = {"data": [{"id": "t2", "name": "Second"}], "nextCursor": None}
+        else:
+            res = {"data": [], "nextCursor": None}
+        print(json.dumps({"id": msg["id"], "result": res}), flush=True)
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut run = Run::new(Cli::Codex);
+    run.program = Some(script);
+    run.home = Some(home.clone());
+    let listed = run.sessions().unwrap();
+    let ids: Vec<&str> = listed.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["t1", "t2"]);
 
     let _ = fs::remove_dir_all(&home);
 }

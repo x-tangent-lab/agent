@@ -299,13 +299,13 @@ Each CLI is set to ask before everything it does, whatever the permissions. The 
 
 - `SessionInfo` (`id`, optional `title`, `cwd`, `created_at`, `updated_at`, `size_bytes`), `Transcript` (`info`, `turns`), `Turn` (`user: Option<Message>`, `events: Vec<Event>`), and `SessionFiles` (`id`, `paths`, `size_bytes`) unify saved session management across all three CLIs.
 - Session IDs are validated by `validate_session_id` (rejecting empty strings, `.`, `..`, `/`, `\`, and NUL) before any filesystem or CLI operation runs.
-- `session_files(cli, home, id)` / `Run::session_files(id)` inspects every on-disk file and directory owned by a session under `home` and computes recursive `size_bytes`:
+- `session_files(cli, home, id)` / `Run::session_files(id)` inspects every on-disk file and directory owned by a session under `home` without following symlinks and computes recursive `size_bytes`:
   - Claude Code: `.claude/projects/*/<id>.jsonl`, optional `.claude/projects/*/<id>/`, `.claude/file-history/<id>`, `.claude/session-env/<id>`, `.claude/sessions/<id>.json`.
-  - Codex: matching files under `.codex/sessions/` and `.codex/archived_sessions/`.
+  - Codex: rollout files under `.codex/sessions/` and `.codex/archived_sessions/` whose stem equals `<id>` or ends with `-<id>`.
   - Antigravity: `.gemini/antigravity-cli/conversations/<id>.{db,db-wal,db-shm,pb}`, `.gemini/antigravity-cli/brain/<id>`, `.gemini/antigravity-cli/annotations/<id>*`.
 - Operations (`Run` methods and `agent sessions list|read|fork|delete|files`):
-  - **Claude Code:** Reads, lists, forks (generating an RFC 4122 UUID v4, rewriting `sessionId` per JSONL line, and copying `<id>/`), and deletes directly on disk under `<home>/.claude/projects/`.
-  - **Codex:** Uses `codex app-server` (`thread/list`, `thread/read` with `includeTurns: true`, `thread/fork`) and `codex delete --force <id>`.
+  - **Claude Code:** Streams `.claude/projects/*/*.jsonl` line-by-line when listing metadata, and reads, forks (generating an RFC 4122 UUID v4, rewriting `sessionId` per JSONL line, and copying non-symlink entries of `<id>/`), and deletes directly on disk under `<home>/.claude/projects/`.
+  - **Codex:** Uses `codex app-server` (paginated `thread/list` following `nextCursor`, `thread/read` with `includeTurns: true`, `thread/fork`) and `codex delete --force <id>`.
   - **Antigravity:** Uses `agy acp` (`session/list`, `session/load` replaying `session/update` notifications, `session/fork`) and `agy conversations clean --yes <id>`.
 
 ### CLI status and authentication mode
