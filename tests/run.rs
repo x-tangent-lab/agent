@@ -404,3 +404,31 @@ for line in sys.stdin:
     }
     let _ = fs::remove_dir_all(&home);
 }
+
+/// Large Claude Code `instructions` (> 64 KiB, here 150 KiB exceeding Linux's
+/// 128 KiB `MAX_ARG_STRLEN`) spill to a private temporary file passed via
+/// `--append-system-prompt-file` and are removed once the run finishes.
+#[test]
+fn large_claude_instructions_spill_to_temp_file_and_clean_up() {
+    let instructions = format!("echo-instructions-len {}", "x".repeat(150 * 1024));
+    let expected_len = instructions.len();
+    let (_speaker, mut running) = run(Some("go"), &instructions).start().unwrap();
+    let events: Vec<Event> = running.by_ref().collect();
+    let line = texts(&events)
+        .into_iter()
+        .find(|t| t.starts_with("len="))
+        .expect("stand-in reported instructions length");
+    let (len_part, file_part) = line.split_once(" file=").unwrap();
+    assert_eq!(len_part, format!("len={expected_len}"));
+    assert!(
+        !file_part.is_empty(),
+        "expected --append-system-prompt-file"
+    );
+    let prompt_file = PathBuf::from(file_part);
+    assert!(running.ended().unwrap().success());
+    assert!(
+        !prompt_file.exists(),
+        "temporary prompt file should be removed after run: {}",
+        prompt_file.display()
+    );
+}

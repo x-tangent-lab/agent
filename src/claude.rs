@@ -14,6 +14,13 @@ use crate::{
     classify_failure, step_status,
 };
 
+/// Maximum byte length of `conversation.instructions` passed inline via
+/// `--append-system-prompt`. Larger prompts spill to a temporary file passed
+/// via `--append-system-prompt-file` in `Run` to stay well below Linux's
+/// 128 KiB `MAX_ARG_STRLEN` limit.
+#[cfg(feature = "run")]
+pub(crate) const INLINE_INSTRUCTIONS_LIMIT: usize = 64 * 1024;
+
 /// What its program needs around it.
 pub(crate) const NEEDS: Needs = Needs {
     // The program renews its login at the second one.

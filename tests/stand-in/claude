@@ -148,13 +148,23 @@ if "/usage" in sys.argv:
     sys.exit()
 
 option = "--append-system-prompt="
-instructions = [argument for argument in sys.argv if argument.startswith(option)]
-behaviour, _, about = "".join(instructions)[len(option) :].partition(" ")
+file_option = "--append-system-prompt-file="
+instructions = [argument[len(option) :] for argument in sys.argv if argument.startswith(option)]
+prompt_files = [
+    argument[len(file_option) :] for argument in sys.argv if argument.startswith(file_option)
+]
+prompt_text = "".join(instructions)
+for path in prompt_files:
+    with open(path, "r", encoding="utf-8") as f:
+        prompt_text += f.read()
+behaviour, _, about = prompt_text.partition(" ")
 
 write({"type": "system", "subtype": "init", "session_id": "0b0d"})
 for argument in sys.argv:
     if argument.startswith("--say="):
         say(argument.partition("=")[2])
+if behaviour == "echo-instructions-len":
+    say(f"len={len(prompt_text)} file={prompt_files[0] if prompt_files else ''}")
 if behaviour == "deaf":
     fcntl.fcntl(sys.stdout, fcntl.F_SETPIPE_SZ, 1 << 20)
 if behaviour in ("flood", "deaf"):
