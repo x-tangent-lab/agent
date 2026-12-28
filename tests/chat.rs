@@ -494,7 +494,7 @@ fn each_cli_is_set_to_ask_before_everything() {
         r#"--settings={"permissions":{"ask":["*"]}}"#,
         "--setting-sources=user",
         "--permission-prompt-tool=stdio",
-        "--disallowed-tools=Agent,TaskStop",
+        "--disallowed-tools=Agent,Task,TaskStop,ListAgents,SendMessage,Workflow",
     ] {
         let given = claude.arguments().iter().any(|given| given == argument);
         assert!(given, "{argument}");
@@ -527,15 +527,34 @@ fn each_cli_is_set_to_ask_before_everything() {
     );
     assert_eq!(thread(true, true)["config"], Value::Null);
 
-    // Antigravity: files of its home folder, with hooks that stop web search
-    // and subagent tools unless each is allowed.
+    // Antigravity: files of its home folder, with hooks that stop web search,
+    // subagent tools, `schedule`, and `manage_task` `send_input` when restricted.
+    let files_for = |permissions: Permissions| {
+        let conversation = Conversation {
+            permissions,
+            ..Conversation::default()
+        };
+        let session = Session::new(
+            Cli::Antigravity,
+            Mode::OneShot,
+            &conversation,
+            Path::new(FOLDER),
+        );
+        session
+            .files()
+            .iter()
+            .map(|(path, content)| {
+                let content: Value = serde_json::from_slice(content).unwrap();
+                (path.to_str().unwrap().to_owned(), content)
+            })
+            .collect::<Vec<_>>()
+    };
     let files = |search, subagents| {
-        let session = session(Cli::Antigravity, search, subagents);
-        let files = session.files().iter().map(|(path, content)| {
-            let content: Value = serde_json::from_slice(content).unwrap();
-            (path.to_str().unwrap().to_owned(), content)
-        });
-        files.collect::<Vec<_>>()
+        files_for(Permissions::Restricted {
+            rules: Vec::new(),
+            search,
+            subagents,
+        })
     };
     let denied = files(false, false);
     let settings = ".gemini/antigravity-cli/settings.json";
@@ -557,7 +576,55 @@ fn each_cli_is_set_to_ask_before_everything() {
         sub_hook["matcher"],
         "invoke_subagent|manage_subagents|send_message|define_subagent|run_workflow|swarm"
     );
-    assert_eq!(files(true, true)[1].1, json!({}));
+    let sched_hook = &denied[1].1["no-schedule"]["PreToolUse"][0];
+    assert_eq!(sched_hook["matcher"], "schedule");
+    let task_hook = &denied[1].1["no-task-input"]["PreToolUse"][0];
+    assert_eq!(task_hook["matcher"], "manage_task");
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let task_cmd = task_hook["hooks"][0]["command"].as_str().unwrap();
+        let run_hook = |payload: &str| -> Value {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", task_cmd])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(payload.as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success());
+            serde_json::from_slice(&out.stdout).unwrap()
+        };
+        assert_eq!(
+            run_hook(
+                r#"{"toolCall":{"name":"manage_task","args":{"Action":"send_input","Input":"y"}}}"#
+            )["decision"],
+            "deny"
+        );
+        assert_eq!(
+            run_hook(r#"{"toolCall":{"name":"manage_task","args":{"action": "send_input"}}}"#)["decision"],
+            "deny"
+        );
+        assert_eq!(
+            run_hook(
+                r#"{"toolCall":{"name":"manage_task","args":{"Action":"status","TaskId":"t1"}}}"#
+            ),
+            json!({})
+        );
+    }
+    let restricted_open = files(true, true);
+    assert!(restricted_open[1].1.get("no-web-search").is_none());
+    assert!(restricted_open[1].1.get("no-subagents").is_none());
+    assert!(restricted_open[1].1.get("no-schedule").is_some());
+    assert!(restricted_open[1].1.get("no-task-input").is_some());
+    assert_eq!(files_for(Permissions::Everything)[1].1, json!({}));
 }
 
 /// What the rules allow or deny is answered at once, by the action that each

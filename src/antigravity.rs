@@ -11,7 +11,8 @@ use crate::account::{self, Heard, Way};
 use crate::json::text;
 use crate::{
     Action, Chat, Content, Context, Conversation, Diff, End, Event, Limit, McpServer, Message,
-    Needs, Operation, Outcome, Plan, Question, QuestionOption, Setup, Step, Usage, step_status,
+    Needs, Operation, Outcome, Permissions, Plan, Question, QuestionOption, Setup, Step, Usage,
+    step_status,
 };
 
 /// What its program needs around it.
@@ -96,10 +97,7 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
     });
     Setup {
         arguments: vec!["acp".to_owned()],
-        files: files(
-            conversation.permissions.search(),
-            conversation.permissions.subagents(),
-        ),
+        files: files(&conversation.permissions),
         chat,
     }
 }
@@ -141,32 +139,56 @@ const SUBAGENT_TOOLS: [&str; 6] = [
 
 /// The files that set Antigravity to ask before every action, which it
 /// reads from its home folder alone. It never asks before a search of the
-/// web, and stops subagents at the hook layer too when they are forbidden.
-fn files(search: bool, subagents: bool) -> Vec<(PathBuf, Vec<u8>)> {
+/// web, subagent tools, `schedule`, or `manage_task` `send_input`, so hooks
+/// block them when restricted.
+fn files(permissions: &Permissions) -> Vec<(PathBuf, Vec<u8>)> {
     let settings = json!({"toolPermission": "strict"});
-    let stop = |matcher: &str, reason: &str| {
+    let deny_cmd = |reason: &str| {
         let denied = json!({"decision": "deny", "reason": reason});
         // POSIX shells strip single quotes around JSON; `cmd.exe` on Windows
         // prints single quotes literally, so omit them there.
-        let command = if cfg!(windows) {
+        if cfg!(windows) {
             format!("echo {denied}")
         } else {
             format!("echo '{denied}'")
-        };
-        let hook = json!({"type": "command", "command": command});
-        json!({"PreToolUse": [{"matcher": matcher, "hooks": [hook]}]})
+        }
     };
+    let hook = |matcher: &str, command: String| json!({"PreToolUse": [{"matcher": matcher, "hooks": [{"type": "command", "command": command}]}]});
     let mut hooks = serde_json::Map::new();
-    if !search {
+    if !permissions.search() {
         hooks.insert(
             "no-web-search".to_owned(),
-            stop("search_web", "Searching the web is not allowed."),
+            hook("search_web", deny_cmd("Searching the web is not allowed.")),
         );
     }
-    if !subagents {
+    if !permissions.subagents() {
         hooks.insert(
             "no-subagents".to_owned(),
-            stop(&SUBAGENT_TOOLS.join("|"), "Subagents are not allowed."),
+            hook(
+                &SUBAGENT_TOOLS.join("|"),
+                deny_cmd("Subagents are not allowed."),
+            ),
+        );
+    }
+    if matches!(permissions, Permissions::Restricted { .. }) {
+        hooks.insert(
+            "no-schedule".to_owned(),
+            hook(
+                "schedule",
+                deny_cmd("Scheduling background tasks is not allowed."),
+            ),
+        );
+        let deny_input = deny_cmd("Sending input to background tasks is not allowed.");
+        let task_input_cmd = if cfg!(windows) {
+            format!("findstr /i \"send_input\" >nul && {deny_input} || echo {{}}")
+        } else {
+            format!(
+                "grep -q '\"[Aa]ction\"[[:space:]]*:[[:space:]]*\"send_input\"' && {deny_input} || echo '{{}}'"
+            )
+        };
+        hooks.insert(
+            "no-task-input".to_owned(),
+            hook("manage_task", task_input_cmd),
         );
     }
     let file = |path: &str, content: Value| (PathBuf::from(path), content.to_string().into_bytes());
