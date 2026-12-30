@@ -78,7 +78,7 @@ impl Models {
             ),
             Cli::Codex => {
                 let client = json!({
-                    "name": env!("CARGO_PKG_NAME"),
+                    "name": env!("CARGO_CRATE_NAME"),
                     "version": env!("CARGO_PKG_VERSION"),
                 });
                 (

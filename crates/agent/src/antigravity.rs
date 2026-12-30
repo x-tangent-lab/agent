@@ -319,7 +319,7 @@ const LOGOUT: u64 = 1;
 
 /// The request that starts the exchange.
 fn initialize() -> Value {
-    let client = json!({"name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION")});
+    let client = json!({"name": env!("CARGO_CRATE_NAME"), "version": env!("CARGO_PKG_VERSION")});
     let params = json!({"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": client});
     request(INITIALIZE, "initialize", params)
 }

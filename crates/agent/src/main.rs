@@ -19,7 +19,7 @@ use agent::{
     Stream as AgentStream, Usage,
 };
 use clic::tree::{Entry, Node, Scalar};
-use clic::value::{ReadCtx, TypeSpec, Value};
+use clic::value::{ReadCtx, Value};
 use clic::{Clic, ErrorKind, Path as ClicPath, Written, exit};
 
 /// Speak to the CLI of a coding agent through one interface.
@@ -58,7 +58,6 @@ struct CliArgs {
     #[clic(short = 'p')]
     prompt: Option<String>,
     /// Conversation settings.
-    #[clic(default)]
     conversation: ConversationArgs,
     /// Command to perform.
     #[clic(subcommand)]
@@ -167,19 +166,14 @@ struct ConversationArgs {
     stream: Stream,
     /// Named MCP servers attached to the conversation.
     #[clic(default)]
-    mcp_servers: BTreeMap<String, McpServerArg>,
+    mcp_servers: BTreeMap<String, McpServerKeysArg>,
     /// Optional JSON Schema constraining the agent's final response.
     output_schema: Option<JsonValueArg>,
     /// What the agent may do without asking (`"everything"`, or a table of `rules`, `search` and `subagents`).
-    #[clic(default)]
     permissions: PermissionsArg,
     /// Tokens already used by a resumed conversation.
-    #[clic(default)]
     used: UsageArgs,
 }
-
-#[derive(Debug)]
-struct McpServerArg(McpServer);
 
 #[derive(Debug, Clone, Copy, Clic)]
 enum McpTransport {
@@ -188,6 +182,7 @@ enum McpTransport {
 }
 
 #[derive(Debug, Clic)]
+#[clic(validate = validate_mcp_server)]
 struct McpServerKeysArg {
     /// Transport (`stdio` or `http`).
     transport: McpTransport,
@@ -206,75 +201,49 @@ struct McpServerKeysArg {
     headers: BTreeMap<String, String>,
 }
 
-impl Value for McpServerArg {
-    const TYPE_SPEC: TypeSpec = <McpServerKeysArg as Value>::TYPE_SPEC;
+fn validate_mcp_server(keys: &McpServerKeysArg) -> Result<(), String> {
+    match keys.transport {
+        McpTransport::Stdio => {
+            if keys.url.is_some() {
+                return Err("`url` is for `http` servers".into());
+            }
+            if !keys.headers.is_empty() {
+                return Err("`headers` is for `http` servers".into());
+            }
+            if !keys.command.as_deref().is_some_and(|c| !c.is_empty()) {
+                return Err("`command` is required for `stdio` servers".into());
+            }
+        }
+        McpTransport::Http => {
+            if keys.command.is_some() {
+                return Err("`command` is for `stdio` servers".into());
+            }
+            if !keys.args.is_empty() {
+                return Err("`args` is for `stdio` servers".into());
+            }
+            if !keys.env.is_empty() {
+                return Err("`env` is for `stdio` servers".into());
+            }
+            if !keys.url.as_deref().is_some_and(|u| !u.is_empty()) {
+                return Err("`url` is required for `http` servers".into());
+            }
+        }
+    }
+    Ok(())
+}
 
-    fn read(entry: &Entry, ctx: &mut ReadCtx) -> Option<Self> {
-        let keys = <McpServerKeysArg as Value>::read(entry, ctx)?;
+impl From<McpServerKeysArg> for McpServer {
+    fn from(keys: McpServerKeysArg) -> McpServer {
         match keys.transport {
-            McpTransport::Stdio => {
-                let mut ok = true;
-                if keys.url.is_some() {
-                    ctx.error(entry, ErrorKind::Validation, "`url` is for `http` servers");
-                    ok = false;
-                }
-                if !keys.headers.is_empty() {
-                    ctx.error(
-                        entry,
-                        ErrorKind::Validation,
-                        "`headers` is for `http` servers",
-                    );
-                    ok = false;
-                }
-                let Some(command) = keys.command.filter(|c| !c.is_empty()) else {
-                    ctx.error(
-                        entry,
-                        ErrorKind::Validation,
-                        "`command` is required for `stdio` servers",
-                    );
-                    return None;
-                };
-                ok.then_some(Self(McpServer::Stdio {
-                    command,
-                    args: keys.args,
-                    env: keys.env,
-                }))
-            }
-            McpTransport::Http => {
-                let mut ok = true;
-                if keys.command.is_some() {
-                    ctx.error(
-                        entry,
-                        ErrorKind::Validation,
-                        "`command` is for `stdio` servers",
-                    );
-                    ok = false;
-                }
-                if !keys.args.is_empty() {
-                    ctx.error(
-                        entry,
-                        ErrorKind::Validation,
-                        "`args` is for `stdio` servers",
-                    );
-                    ok = false;
-                }
-                if !keys.env.is_empty() {
-                    ctx.error(entry, ErrorKind::Validation, "`env` is for `stdio` servers");
-                    ok = false;
-                }
-                let Some(url) = keys.url.filter(|u| !u.is_empty()) else {
-                    ctx.error(
-                        entry,
-                        ErrorKind::Validation,
-                        "`url` is required for `http` servers",
-                    );
-                    return None;
-                };
-                ok.then_some(Self(McpServer::Http {
-                    url,
-                    headers: keys.headers,
-                }))
-            }
+            McpTransport::Stdio => McpServer::Stdio {
+                command: keys.command.unwrap_or_default(),
+                args: keys.args,
+                env: keys.env,
+            },
+            McpTransport::Http => McpServer::Http {
+                url: keys.url.unwrap_or_default(),
+                headers: keys.headers,
+            },
         }
     }
 }
@@ -283,7 +252,7 @@ impl Value for McpServerArg {
 struct JsonValueArg(serde_json::Value);
 
 impl Value for JsonValueArg {
-    const TYPE_SPEC: TypeSpec = TypeSpec::Custom("JSON");
+    const TYPE_NAME: &'static str = "JSON";
 
     fn read(entry: &Entry, ctx: &mut ReadCtx) -> Option<Self> {
         entry_to_json(entry, ctx).map(Self)
@@ -354,7 +323,7 @@ struct PermissionsArg(AgentPermissions);
 struct RestrictedPermissionsArg {
     /// Named permission rules merged across layers.
     #[clic(default)]
-    rules: BTreeMap<String, RuleArg>,
+    rules: BTreeMap<String, RuleKeysArg>,
     /// Whether the agent may search the web.
     #[clic(default)]
     search: bool,
@@ -364,7 +333,8 @@ struct RestrictedPermissionsArg {
 }
 
 impl Value for PermissionsArg {
-    const TYPE_SPEC: TypeSpec = <RestrictedPermissionsArg as Value>::TYPE_SPEC;
+    const TYPE_SPEC: clic::__private::schema::TypeSpec =
+        <RestrictedPermissionsArg as Value>::TYPE_SPEC;
     const HAS_IMPLICIT_DEFAULT: bool = true;
 
     fn implicit_default() -> Option<Self> {
@@ -399,8 +369,17 @@ impl Value for PermissionsArg {
             }
             Node::Table(_) => {
                 let restricted = <RestrictedPermissionsArg as Value>::read(entry, ctx)?;
+                let rules = restricted
+                    .rules
+                    .into_values()
+                    .map(|keys| {
+                        serde_json::to_value(&keys)
+                            .and_then(serde_json::from_value::<AgentRule>)
+                            .expect("RuleKeysArg already validated")
+                    })
+                    .collect();
                 Some(Self(AgentPermissions::Restricted {
-                    rules: restricted.rules.into_values().map(|rule| rule.0).collect(),
+                    rules,
                     search: restricted.search,
                     subagents: restricted.subagents,
                 }))
@@ -421,9 +400,6 @@ impl Value for PermissionsArg {
     }
 }
 
-#[derive(Debug)]
-struct RuleArg(AgentRule);
-
 #[derive(Debug, Clone, Copy, Clic, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Kind {
@@ -443,6 +419,7 @@ enum Ruling {
 }
 
 #[derive(Debug, Clic, serde::Serialize)]
+#[clic(validate = validate_rule)]
 struct RuleKeysArg {
     /// Action kind covered by this rule (`read`, `write`, `command`, `fetch`, `mcp`).
     kind: Kind,
@@ -460,19 +437,11 @@ struct RuleKeysArg {
     decision: Ruling,
 }
 
-impl Value for RuleArg {
-    const TYPE_SPEC: TypeSpec = <RuleKeysArg as Value>::TYPE_SPEC;
-
-    fn read(entry: &Entry, ctx: &mut ReadCtx) -> Option<Self> {
-        let keys = <RuleKeysArg as Value>::read(entry, ctx)?;
-        match serde_json::to_value(&keys).and_then(serde_json::from_value::<AgentRule>) {
-            Ok(rule) => Some(Self(rule)),
-            Err(error) => {
-                ctx.error(entry, ErrorKind::Validation, error.to_string());
-                None
-            }
-        }
-    }
+fn validate_rule(keys: &RuleKeysArg) -> Result<(), String> {
+    serde_json::to_value(keys)
+        .and_then(serde_json::from_value::<AgentRule>)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 impl CliArgs {
@@ -505,7 +474,7 @@ impl CliArgs {
                     .conversation
                     .mcp_servers
                     .into_iter()
-                    .map(|(name, server)| (name, server.0))
+                    .map(|(name, server)| (name, server.into()))
                     .collect(),
                 output_schema: self.conversation.output_schema.map(|schema| schema.0),
                 permissions: self.conversation.permissions.0,

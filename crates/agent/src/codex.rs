@@ -164,7 +164,7 @@ const LIMITS: u64 = 2;
 /// The messages that start the exchange.
 fn initialize() -> [Value; 2] {
     let client = json!({
-        "name": env!("CARGO_PKG_NAME"),
+        "name": env!("CARGO_CRATE_NAME"),
         "title": null,
         "version": env!("CARGO_PKG_VERSION"),
     });
