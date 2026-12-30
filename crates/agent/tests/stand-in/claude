@@ -165,7 +165,7 @@ for argument in sys.argv:
         say(argument.partition("=")[2])
 if behaviour == "echo-instructions-len":
     say(f"len={len(prompt_text)} file={prompt_files[0] if prompt_files else ''}")
-if behaviour == "deaf":
+if behaviour == "deaf" and hasattr(fcntl, "F_SETPIPE_SZ"):
     fcntl.fcntl(sys.stdout, fcntl.F_SETPIPE_SZ, 1 << 20)
 if behaviour in ("flood", "deaf"):
     for number in range(1, 20001):
