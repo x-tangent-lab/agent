@@ -1,4 +1,6 @@
-# Checks every pull request, and `main` after every merge.
+# Checks every pull request, and `main` after every merge, using a pinned
+# public release of `cimple` on GitHub-hosted Linux runners plus macOS
+# verification on `macos-latest`.
 name: CI
 
 on:
@@ -20,27 +22,60 @@ env:
 jobs:
   check:
     name: Check
-    # A machine of ours, which .github/runner.md describes. It has the key
-    # that fetches the crates of private repositories, and it keeps its files
-    # from one run to the next, so nothing is downloaded or built twice.
-    runs-on: self-hosted
-    timeout-minutes: 15
-    env:
-      # Outside the checkout, which is emptied before every run, so that
-      # only what changed is built again.
-      CARGO_TARGET_DIR: ${{ github.workspace }}/../agent-target
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Fetch the repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The machine outlives the run, so no access to GitHub stays on it.
+          # Depth 2 fetches a pull request merge commit and both parents (`HEAD^1` is `base.sha`),
+          # so `git merge-base <base.sha> HEAD` succeeds without fetching full repository history.
+          fetch-depth: 2
           persist-credentials: false
 
-      - name: Check the format
-        run: cargo fmt --check
+      - name: Install the toolchain that rust-toolchain.toml names
+        run: rustup toolchain install
 
-      - name: Check the lints, and refuse every warning
-        run: cargo clippy --locked --all-targets -- --deny warnings
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-deny
 
-      - name: Run the tests, with the examples in code of the README
-        run: cargo test --locked
+      - name: Install pinned cimple release
+        uses: ./.github/actions/install-cimple
+
+      - name: Run cimple for pull request
+        if: github.event_name == 'pull_request'
+        run: cimple run -c ci.cimple --base "${{ github.event.pull_request.base.sha }}"
+
+      - name: Run cimple for main
+        if: github.event_name != 'pull_request'
+        run: cimple run -c ci.cimple --everything
+
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Fetch the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain that rust-toolchain.toml names
+        run: rustup toolchain install
+
+      - name: Check lints, docs, and tests on macOS
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo clippy --workspace --locked --all-targets -- --deny warnings
+          cargo clippy --workspace --locked --features serde --all-targets -- --deny warnings
+          cargo clippy --workspace --locked --features run --all-targets -- --deny warnings
+          cargo clippy --workspace --locked --features command --all-targets -- --deny warnings
+          cargo clippy --workspace --locked --all-features --all-targets -- --deny warnings
+          cargo doc --workspace --locked --no-deps
+          cargo doc --workspace --locked --all-features --no-deps
+          cargo test --workspace --locked --all-features --no-fail-fast
+          cargo test --workspace --locked --doc
+          cargo test --workspace --locked --all-features --doc
