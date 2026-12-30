@@ -242,9 +242,10 @@ mod unix {
                 EventFlags::ADD | EventFlags::ONESHOT,
                 core::ptr::null_mut(),
             );
+            let mut empty: [KEvent; 0] = [];
             // SAFETY: `EVFILT_PROC` watches a pid rather than an open fd, and
             // `eventlist` is empty.
-            match unsafe { kqueue::kevent(&kq, &[event], &mut [], None) } {
+            match unsafe { kqueue::kevent(&kq, &[event], &mut empty, None) } {
                 Ok(_) => Ok(Self(kq)),
                 // The child already exited before registration: return an
                 // already-closed pipe read end so `poll` wakes immediately.

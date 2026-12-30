@@ -2,12 +2,25 @@
 //! of Claude Code: the lines of a chat, `clic` v1 config/override handling,
 //! and the status the command ends with.
 
+use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 mod ticks;
+
+/// Builds a command for `agent` without inheriting host `AGENT_*` variables
+/// (such as GitHub Actions' `AGENT_TOOLSDIRECTORY`).
+fn agent_cmd() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent"));
+    for (key, _) in env::vars_os() {
+        if key.to_str().is_some_and(|k| k.starts_with("AGENT_")) {
+            cmd.env_remove(key);
+        }
+    }
+    cmd
+}
 
 /// The file of a run of the stand-in, which does what these instructions
 /// name: a chat when it has no prompt.
@@ -32,7 +45,7 @@ fn written(name: &str, text: &str) -> PathBuf {
 /// Runs the command on a config file with nothing to read. Returns its status,
 /// and what it wrote on its standard error.
 fn run(file: &Path) -> (Option<i32>, String) {
-    let command = Command::new(env!("CARGO_BIN_EXE_agent"))
+    let command = agent_cmd()
         .args(["run", "-c"])
         .arg(file)
         .stdin(Stdio::null())
@@ -47,7 +60,7 @@ fn run(file: &Path) -> (Option<i32>, String) {
 /// not a request is said, and the chat goes on.
 #[test]
 fn a_chat_reads_requests_and_prints_events_line_by_line_until_its_input_ends() {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_agent"))
+    let mut command = agent_cmd()
         .args(["run", "-c"])
         .arg(file("chat", None, "chat"))
         .stdin(Stdio::piped())
@@ -156,7 +169,7 @@ fn it_ends_as_its_program_ended_and_reports_launch_config_and_usage_errors() {
     }
 
     // Unknown flag exits with 2 (`clic::exit::USAGE`).
-    let bad = Command::new(env!("CARGO_BIN_EXE_agent"))
+    let bad = agent_cmd()
         .args(["run", "--no-such-flag"])
         .stdin(Stdio::null())
         .output()
@@ -171,7 +184,7 @@ fn a_command_that_is_killed_leaves_nothing_behind() {
     let ticks = Path::new(env!("CARGO_TARGET_TMPDIR")).join("command-ticks");
     let _ = fs::remove_file(&ticks);
     let goes_on = format!("tick {}", ticks.display());
-    let mut command = Command::new(env!("CARGO_BIN_EXE_agent"))
+    let mut command = agent_cmd()
         .args(["run", "-c"])
         .arg(file("killed", Some("go"), &goes_on))
         .stdin(Stdio::null())
@@ -196,7 +209,7 @@ fn arguments_variables_and_a_folder_of_the_description_reach_the_program() {
     // comes as bare overrides and flags, where a path starts where the command
     // is typed.
     let text = "cli = \"claude-code\"\ncwd = \".\"\n\n[env]\nSTAND_IN = \"of the file\"\n";
-    let command = Command::new(env!("CARGO_BIN_EXE_agent"))
+    let command = agent_cmd()
         .args(["run", "-c"])
         .arg(written("around", text))
         .args([
@@ -226,7 +239,7 @@ fn arguments_variables_and_a_folder_of_the_description_reach_the_program() {
         r#"{"cli":"claude-code","conversation":{"permissions":"everything"}}"#,
     )
     .unwrap();
-    let printed = Command::new(env!("CARGO_BIN_EXE_agent"))
+    let printed = agent_cmd()
         .args(["-c"])
         .arg(&json_cfg)
         .args(["--print-config", "run"])
@@ -241,7 +254,7 @@ fn arguments_variables_and_a_folder_of_the_description_reach_the_program() {
     // Non-exclusive top-level CLI remaps and short flags (`-p`, `-m`, `-e`,
     // `-r`) map into `[conversation]` while canonical `--conversation.*` flags
     // and `--unset` by alias continue to work.
-    let remapped = Command::new(env!("CARGO_BIN_EXE_agent"))
+    let remapped = agent_cmd()
         .args([
             "run",
             "--cli=claude-code",
@@ -279,7 +292,7 @@ fn arguments_variables_and_a_folder_of_the_description_reach_the_program() {
         "{remapped_out}"
     );
 
-    let unset_alias = Command::new(env!("CARGO_BIN_EXE_agent"))
+    let unset_alias = agent_cmd()
         .args([
             "run",
             "cli=codex",

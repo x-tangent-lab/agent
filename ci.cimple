@@ -1,0 +1,115 @@
+# Single-source CI description for this repository, run by a pinned public
+# `cimple` release binary on GitHub-hosted runners and developer machines.
+
+files:
+  lib = [
+    ./crates/agent/src/**,
+    not ./crates/agent/src/main.rs,
+    ./Cargo.toml,
+    ./crates/agent/Cargo.toml,
+    ./Cargo.lock,
+    ./rust-toolchain.toml,
+    ./deny.toml,
+  ]
+  cmd = [./crates/agent/src/main.rs]
+  crate = [lib, cmd]
+  all-rust = [crate, ./crates/agent/tests/**, ./README.md]
+
+groups:
+  quick = [fmt-rust, fmt-cimple, cargo-deny, rustdoc]
+  checks = [
+    clippy,
+    test-unit,
+    test-doc,
+    test-suite,
+    test-serde,
+    test-run,
+    test-command,
+    test-musl,
+    package,
+  ]
+  deep = [test-release]
+
+defaults:
+  timeout = 10m
+
+step fmt-rust [all-rust]:
+  $ cargo fmt --check
+
+step fmt-cimple [./ci.cimple]:
+  $ cimple fmt --check ci.cimple
+
+step cargo-deny [./Cargo.toml, ./crates/agent/Cargo.toml, ./Cargo.lock, ./deny.toml]:
+  $ cargo deny check
+
+step clippy [all-rust] (fmt-rust):
+  matrix:
+    axes:
+      features:
+        default = ""
+        serde = "--features serde"
+        run = "--features run"
+        command = "--features command"
+        all = "--all-features"
+  $ cargo clippy --workspace --locked {{features}} --all-targets -- --deny warnings
+
+step rustdoc [crate, ./README.md] (clippy):
+  env = { RUSTDOCFLAGS = "-D warnings" }
+  $ cargo doc --workspace --locked --no-deps
+  $ cargo doc --workspace --locked --all-features --no-deps
+
+step test-unit [crate] (clippy):
+  matrix:
+    axes:
+      features:
+        default = ""
+        serde = "--features serde"
+        run = "--features run"
+        command = "--features command"
+        all = "--all-features"
+  $ cargo test --workspace --locked --lib --bins {{features}}
+
+step test-doc [lib, ./README.md] (clippy):
+  $ cargo test --workspace --locked --doc
+  $ cargo test --workspace --locked --all-features --doc
+
+step test-suite [lib, ./crates/agent/tests/{{suite}}.rs, ./crates/agent/tests/recorded/**] (clippy):
+  matrix:
+    axes:
+      suite = [rules, chat, replay, account, sessions]
+  $ cargo test --workspace --locked --test {{suite}}
+
+step test-serde [lib, ./crates/agent/tests/rules.rs] (clippy):
+  $ cargo test --workspace --locked --features serde --test rules
+
+step test-run [
+  lib,
+  ./crates/agent/tests/run.rs,
+  ./crates/agent/tests/rules.rs,
+  ./crates/agent/tests/sessions.rs,
+  ./crates/agent/tests/stand-in/**,
+  ./crates/agent/tests/ticks/**,
+] (clippy):
+  $ cargo test --workspace --locked --features run --test run --test rules --test sessions
+
+step test-command [
+  crate,
+  ./crates/agent/tests/command.rs,
+  ./crates/agent/tests/stand-in/**,
+  ./crates/agent/tests/ticks/**,
+] (clippy):
+  $ cargo test --workspace --locked --features command --test command
+
+step test-musl [crate, ./crates/agent/tests/**] (clippy):
+  $ rustup target add x86_64-unknown-linux-musl
+  $ cargo test -p x-tangent-lab-agent --target x86_64-unknown-linux-musl --locked --all-features
+
+step package [crate, ./README.md, ./LICENSE-MIT, ./LICENSE-APACHE] (clippy):
+  $ rm -rf "${CARGO_TARGET_DIR:-target}/package-verify" "${CARGO_HOME:-$HOME/.cargo}"/registry/src/-*/x-tangent-lab-agent-*
+  $ cargo package --workspace --target-dir "${CARGO_TARGET_DIR:-target}/package-verify"
+
+# Heavy release checks: run on a PR when their own files change, and
+# unconditionally on `main` (`--everything`) or via `--only @deep`.
+
+step test-release [] (clippy):
+  $ cargo test --workspace --locked --release --all-features

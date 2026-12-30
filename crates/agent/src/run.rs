@@ -670,7 +670,7 @@ impl Run {
 }
 
 fn codex_rpc(request: Value) -> Vec<Value> {
-    let client = json!({"name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION")});
+    let client = json!({"name": env!("CARGO_CRATE_NAME"), "version": env!("CARGO_PKG_VERSION")});
     vec![
         json!({"id": 0, "method": "initialize", "params": {"clientInfo": client}}),
         json!({"method": "initialized"}),
@@ -679,7 +679,7 @@ fn codex_rpc(request: Value) -> Vec<Value> {
 }
 
 fn acp_rpc(method: &str, params: Value) -> Vec<Value> {
-    let client = json!({"name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION")});
+    let client = json!({"name": env!("CARGO_CRATE_NAME"), "version": env!("CARGO_PKG_VERSION")});
     vec![
         json!({
             "jsonrpc": "2.0",
