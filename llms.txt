@@ -1,0 +1,26 @@
+# agent
+
+> Unified Rust library (`x-tangent-lab-agent` -> `use agent`) and optional CLI (`--features command`, built on `x-tangent-lab-clic`) for speaking to Claude Code, Codex, and Antigravity through one interface — with a pure sans-I/O protocol core (`default = []`, `serde_json` only), centralized ask-everything permissions, opt-in Linux/macOS process-group supervision (`--features run`), and opt-in `serde` support (`--features serde`).
+
+## Core Documentation
+
+- [README.md](https://raw.githubusercontent.com/x-tangent-lab/agent/main/README.md): Scope, install snippets, architecture diagram, quick start, feature matrix, platform support, and third-party CLI/ToS notes.
+- [docs/README.md](https://raw.githubusercontent.com/x-tangent-lab/agent/main/docs/README.md): Documentation index across guide, normative specification, CLI/JSONL reference, and ADRs.
+- [docs/guide.md](https://raw.githubusercontent.com/x-tangent-lab/agent/main/docs/guide.md): Decision guide and cookbook recipes for one-shot runs, streaming chats, static and dynamic permission policies, MCP/structured output, sessions, sans-I/O embedding, and the `agent` CLI.
+- [docs/spec.md](https://raw.githubusercontent.com/x-tangent-lab/agent/main/docs/spec.md): Normative specification covering Claude Code, Codex, and Antigravity adapters, unified events, token accounting, centralized permissions, Unix process supervision, models, saved sessions, status, errands, and limits.
+- [docs/reference/cli-and-jsonl.md](https://raw.githubusercontent.com/x-tangent-lab/agent/main/docs/reference/cli-and-jsonl.md): Complete `agent` CLI subcommands, TOML/JSON/`AGENT_*`/flag schema, top-level remaps, JSONL event and request wire lines, exit codes, and `Needs` footprint table.
+- [llms-full.txt](https://raw.githubusercontent.com/x-tangent-lab/agent/main/llms-full.txt): Single-file concatenated documentation bundle.
+
+## Architecture Decision Records
+
+- [docs/adr/0001-sans-io-protocol-core-and-unix-process-supervision.md](https://raw.githubusercontent.com/x-tangent-lab/agent/main/docs/adr/0001-sans-io-protocol-core-and-unix-process-supervision.md): Separating pure byte-in/byte-out protocol translators from non-blocking Linux `pidfd` and macOS `kqueue` process-group supervision with `/bin/sh` parent-death guards.
+- [docs/adr/0002-centralized-ask-everything-permission-harness.md](https://raw.githubusercontent.com/x-tangent-lab/agent/main/docs/adr/0002-centralized-ask-everything-permission-harness.md): Forcing every CLI into ask-before-everything mode and enforcing one fail-closed, order-independent permission engine with session-scoped `AllowAlways`.
+- [docs/adr/0003-uniform-cross-cli-surface-every-backend-or-none.md](https://raw.githubusercontent.com/x-tangent-lab/agent/main/docs/adr/0003-uniform-cross-cli-surface-every-backend-or-none.md): Exposing only capabilities realizable across all three CLIs, bridging per-backend gaps internally, and never reading or copying CLI login credentials.
+- [docs/adr/0004-minimal-default-library-opt-in-runner-serde-and-clic.md](https://raw.githubusercontent.com/x-tangent-lab/agent/main/docs/adr/0004-minimal-default-library-opt-in-runner-serde-and-clic.md): Keeping `default = []` (`serde_json` alone) and gating Unix process supervision (`run`), public serialization (`serde`), and the `clic`-powered CLI (`command`).
+
+## Project Policies & Releases
+
+- [CHANGELOG.md](https://raw.githubusercontent.com/x-tangent-lab/agent/main/CHANGELOG.md): Version history following Keep a Changelog and SemVer.
+- [CONTRIBUTING.md](https://raw.githubusercontent.com/x-tangent-lab/agent/main/CONTRIBUTING.md): Issues-only contribution policy (bug reports and scoped cross-CLI proposals welcome; external pull requests closed).
+- [GOVERNANCE.md](https://raw.githubusercontent.com/x-tangent-lab/agent/main/GOVERNANCE.md): Maintainer authority, licensing, and SemVer/compatibility policy.
+- [SECURITY.md](https://raw.githubusercontent.com/x-tangent-lab/agent/main/SECURITY.md): Supported versions and private vulnerability reporting process.
