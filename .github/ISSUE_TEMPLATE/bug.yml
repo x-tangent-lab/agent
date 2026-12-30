@@ -1,0 +1,52 @@
+name: Bug report
+description: Report a bug in agent (CLI adapter, permissions, sessions, process runner, accounts, serde, or CLI) with a minimal reproduction.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue. For security vulnerabilities, do **not** open a public issue — follow `SECURITY.md`.
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Component
+      options:
+        - "Claude Code adapter (`claude`)"
+        - "Codex adapter (`codex`)"
+        - "Antigravity adapter (`agy`)"
+        - "Permission rules & action matching (`Permissions`, `rules`)"
+        - "Sans-I/O protocol layer (`Session`, `Errand`, `Models`)"
+        - "Saved session management (`sessions`)"
+        - "Process runner, pipes, or process-group cleanup (`--features run`)"
+        - "Serialization / deserialization (`--features serde`)"
+        - "CLI command, config layering, or JSONL protocol (`--features command`)"
+        - "Packaging / build / platform support"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version & Environment
+      placeholder: "e.g., agent 0.1.0, claude 2.1.337 / codex 0.161.0 / agy 1.5.16, rustc 1.100.0, Linux 6.11 or macOS 15"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction
+      description: Paste the minimal config file, CLI invocation, wire JSONL lines, or Rust snippet that reproduces the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior
+      description: Paste exact events, diagnostics, exit codes, or stderr output (redact any credentials or private data).
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+    validations:
+      required: true
