@@ -93,11 +93,13 @@ pub struct SessionFiles {
     pub size_bytes: u64,
 }
 
-/// Validates that a session id cannot traverse paths outside its CLI directory.
+/// Validates that a session id cannot traverse paths outside its CLI directory
+/// or be interpreted as a command-line flag.
 pub fn validate_session_id(id: &str) -> Result<(), Error> {
     if id.is_empty()
         || id == "."
         || id == ".."
+        || id.starts_with('-')
         || id.contains('/')
         || id.contains('\\')
         || id.contains("..")
@@ -218,9 +220,7 @@ pub(crate) fn claude_list(home: &Path) -> Result<Vec<SessionInfo>, Error> {
             if validate_session_id(stem).is_err() {
                 continue;
             }
-            let size = session_files(Cli::ClaudeCode, home, stem)
-                .ok()
-                .map(|f| f.size_bytes);
+            let size = Some(claude_session_size(home, &dir, &path, stem));
             if let Ok(info) = read_claude_session_info(stem, &path, size) {
                 list.push(info);
             }
@@ -232,6 +232,28 @@ pub(crate) fn claude_list(home: &Path) -> Result<Vec<SessionInfo>, Error> {
             .then_with(|| a.id.cmp(&b.id))
     });
     Ok(list)
+}
+
+/// Computes the byte size of one Claude Code session whose `.jsonl` file lives
+/// in `project_dir`, without re-scanning all sibling project directories.
+#[cfg(feature = "run")]
+fn claude_session_size(home: &Path, project_dir: &Path, jsonl: &Path, id: &str) -> u64 {
+    let mut size = path_size(jsonl);
+    let sub = project_dir.join(id);
+    if is_real_entry(&sub) {
+        size += path_size(&sub);
+    }
+    for rel in [
+        format!(".claude/file-history/{id}"),
+        format!(".claude/session-env/{id}"),
+        format!(".claude/sessions/{id}.json"),
+    ] {
+        let candidate = home.join(rel);
+        if is_real_entry(&candidate) {
+            size += path_size(&candidate);
+        }
+    }
+    size
 }
 
 /// Streams a Claude Code `.jsonl` file to extract only [`SessionInfo`]
@@ -296,26 +318,12 @@ fn read_claude_session_info(
 fn first_user_title(content: &Value) -> Option<String> {
     match content {
         Value::String(s) if !s.is_empty() => snippet(s),
-        Value::Array(blocks) => {
-            for block in blocks {
-                match text(block, "type") {
-                    "text" => {
-                        let t = text(block, "text");
-                        if !t.is_empty() {
-                            return snippet(t);
-                        }
-                    }
-                    "image" => {
-                        let src = &block["source"];
-                        if !text(src, "data").is_empty() && !text(src, "media_type").is_empty() {
-                            return None;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            None
-        }
+        Value::Array(blocks) => blocks.iter().find_map(|block| {
+            (text(block, "type") == "text")
+                .then(|| text(block, "text"))
+                .filter(|t| !t.is_empty())
+                .and_then(snippet)
+        }),
         _ => None,
     }
 }
@@ -473,10 +481,11 @@ pub fn parse_claude_transcript(id: &str, jsonl: &str, size_bytes: Option<u64>) -
                     turn.events.extend(tool_results);
                 }
                 if !user_blocks.is_empty() {
-                    if title.is_none()
-                        && let Some(Content::Text(first)) = user_blocks.first()
-                    {
-                        title = snippet(first);
+                    if title.is_none() {
+                        title = user_blocks.iter().find_map(|block| match block {
+                            Content::Text(t) => snippet(t),
+                            _ => None,
+                        });
                     }
                     turns.push(Turn {
                         user: Some(Message {
@@ -687,10 +696,10 @@ pub fn parse_antigravity_load(
             return;
         }
         let mut content = Vec::new();
+        content.append(extra);
         if !text_buf.is_empty() {
             content.push(Content::Text(std::mem::take(text_buf)));
         }
-        content.append(extra);
         turns.push(Turn {
             user: Some(Message { content }),
             events: Vec::new(),

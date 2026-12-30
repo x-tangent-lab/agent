@@ -26,7 +26,19 @@ fn temp_home(tag: &str) -> PathBuf {
 #[test]
 fn invalid_session_ids_are_rejected() {
     let home = temp_home("invalid");
-    for bad in ["", ".", "..", "a/b", "a\\b", "../escape", "x..y", "a\0b"] {
+    for bad in [
+        "",
+        ".",
+        "..",
+        "-",
+        "-a",
+        "--all",
+        "a/b",
+        "a\\b",
+        "../escape",
+        "x..y",
+        "a\0b",
+    ] {
         assert!(validate_session_id(bad).is_err(), "{bad:?}");
         for cli in [Cli::ClaudeCode, Cli::Codex, Cli::Antigravity] {
             assert!(session_files(cli, &home, bad).is_err(), "{cli:?} {bad:?}");
@@ -406,6 +418,52 @@ fn antigravity_session_parsing_and_footprint() {
     assert_eq!(transcript.info.title.as_deref(), Some("Edit x.rs"));
     assert_eq!(transcript.turns.len(), 1);
     assert_eq!(transcript.turns[0].user, Some(Message::text("Edit x.rs")));
+
+    // Interleaved text -> image -> text user chunks preserve exact order.
+    let interleaved = vec![
+        update(
+            json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Before "}}),
+        ),
+        update(
+            json!({"sessionUpdate": "user_message_chunk", "content": {"type": "image", "data": "UE5H", "mimeType": "image/png"}}),
+        ),
+        update(
+            json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "after"}}),
+        ),
+    ];
+    let mixed = parse_antigravity_load(id, &interleaved, None);
+    assert_eq!(
+        mixed.turns[0].user,
+        Some(Message {
+            content: vec![
+                Content::Text("Before ".into()),
+                Content::Image {
+                    data: "UE5H".into(),
+                    media_type: "image/png".into(),
+                },
+                Content::Text("after".into()),
+            ],
+        })
+    );
+
+    // Claude transcripts derive a title from the first text block even when an
+    // image block precedes it.
+    let img_first = json!({
+        "type": "user",
+        "sessionId": id,
+        "message": {
+            "role": "user",
+            "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "UE5H"}},
+                {"type": "text", "text": "Describe this image"}
+            ]
+        }
+    });
+    let claude_img = agent::parse_claude_transcript(id, &format!("{img_first}\n"), None);
+    assert_eq!(
+        claude_img.info.title.as_deref(),
+        Some("Describe this image")
+    );
     assert_eq!(
         transcript.turns[0].events,
         [

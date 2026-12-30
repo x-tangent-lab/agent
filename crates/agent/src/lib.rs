@@ -120,7 +120,8 @@ impl Cli {
     pub fn screen(self, conversation: &Conversation) -> Result<Vec<String>, Error> {
         match self {
             Cli::ClaudeCode => Ok(claude::options(conversation)),
-            Cli::Codex => Ok(codex::screen(conversation)),
+            Cli::Codex => codex::screen(conversation)
+                .map_err(|reason| Error::UnsupportedScreen { cli: self, reason }),
             Cli::Antigravity => antigravity::screen(conversation)
                 .map_err(|reason| Error::UnsupportedScreen { cli: self, reason }),
         }

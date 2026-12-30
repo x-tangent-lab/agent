@@ -279,9 +279,39 @@ fn entry_to_json(entry: &Entry, ctx: &mut ReadCtx) -> Option<serde_json::Value> 
             Scalar::OsString(s) => {
                 Some(serde_json::Value::String(s.to_string_lossy().into_owned()))
             }
-            Scalar::Int(n) => i64::try_from(*n).ok().map(serde_json::Value::from),
-            Scalar::Uint(n) => u64::try_from(*n).ok().map(serde_json::Value::from),
-            Scalar::Float(f) => serde_json::Number::from_f64(*f).map(serde_json::Value::Number),
+            Scalar::Int(n) => match i64::try_from(*n) {
+                Ok(n) => Some(serde_json::Value::from(n)),
+                Err(_) => {
+                    ctx.error(
+                        entry,
+                        ErrorKind::Deserialize,
+                        "integer out of 64-bit JSON range",
+                    );
+                    None
+                }
+            },
+            Scalar::Uint(n) => match u64::try_from(*n) {
+                Ok(n) => Some(serde_json::Value::from(n)),
+                Err(_) => {
+                    ctx.error(
+                        entry,
+                        ErrorKind::Deserialize,
+                        "unsigned integer out of 64-bit JSON range",
+                    );
+                    None
+                }
+            },
+            Scalar::Float(f) => match serde_json::Number::from_f64(*f) {
+                Some(n) => Some(serde_json::Value::Number(n)),
+                None => {
+                    ctx.error(
+                        entry,
+                        ErrorKind::Deserialize,
+                        "non-finite float is not valid JSON",
+                    );
+                    None
+                }
+            },
             Scalar::Bool(b) => Some(serde_json::Value::Bool(*b)),
             Scalar::Null => Some(serde_json::Value::Null),
             _ => {

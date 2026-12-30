@@ -555,6 +555,14 @@ impl Sessions {
                     Sent::Prompt => self.ended(events),
                     Sent::Change => {
                         self.unsettled = self.unsettled.saturating_sub(1);
+                        if self.running > 0 {
+                            // A turn is still running and may hold pending
+                            // permission or question requests: surface the
+                            // rejected config change without ending the turn.
+                            events.push(Event::Other(message.clone()));
+                            self.release(replies);
+                            return;
+                        }
                         self.waiting.clear();
                         self.interrupt_waits = false;
                     }

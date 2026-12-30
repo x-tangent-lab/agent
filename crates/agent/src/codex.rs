@@ -83,7 +83,10 @@ pub(crate) fn session(conversation: &Conversation) -> Setup {
 
 /// The arguments that open its screen for a conversation: what a thread
 /// takes in its request, as settings.
-pub(crate) fn screen(conversation: &Conversation) -> Vec<String> {
+pub(crate) fn screen(conversation: &Conversation) -> Result<Vec<String>, String> {
+    if let Some(id) = &conversation.resume {
+        crate::validate_session_id(id).map_err(|error| error.to_string())?;
+    }
     let mut arguments = Vec::new();
     if conversation.resume.is_some() {
         arguments.push(if conversation.fork { "fork" } else { "resume" }.to_owned());
@@ -108,7 +111,7 @@ pub(crate) fn screen(conversation: &Conversation) -> Vec<String> {
         ));
     }
     arguments.extend(conversation.resume.clone());
-    arguments
+    Ok(arguments)
 }
 
 fn toml_string(value: &str) -> String {
@@ -789,13 +792,26 @@ impl Items {
             .unwrap_or_default()
     }
 
-    /// The tool of this MCP server whose use has started.
+    /// The tool of this MCP server whose use has started, or empty when none
+    /// or multiple distinct tools on the same server are in flight so the
+    /// permission engine fails closed.
     fn tool_of(&self, server: &str) -> String {
-        let of_server =
-            |item: &&Value| text(item, "type") == "mcpToolCall" && text(item, "server") == server;
-        let item = self.started.values().find(of_server);
-        item.map(|item| text(item, "tool").to_owned())
-            .unwrap_or_default()
+        let mut found: Option<&str> = None;
+        for item in self.started.values() {
+            if text(item, "type") != "mcpToolCall" || text(item, "server") != server {
+                continue;
+            }
+            let tool = text(item, "tool");
+            if tool.is_empty() {
+                return String::new();
+            }
+            match found {
+                None => found = Some(tool),
+                Some(prev) if prev == tool => {}
+                Some(_) => return String::new(),
+            }
+        }
+        found.unwrap_or_default().to_owned()
     }
 }
 
