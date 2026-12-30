@@ -14,9 +14,17 @@ files:
   cmd = [./crates/agent/src/main.rs]
   crate = [lib, cmd]
   all-rust = [crate, ./crates/agent/tests/**, ./README.md]
+  docs-bundle = [
+    ./README.md,
+    ./docs/**,
+    ./CONTRIBUTING.md,
+    ./SECURITY.md,
+    ./scripts/build_llms_full.py,
+    ./llms-full.txt,
+  ]
 
 groups:
-  quick = [fmt-rust, fmt-cimple, cargo-deny, rustdoc]
+  quick = [fmt-rust, fmt-cimple, llms-full, cargo-deny, rustdoc]
   checks = [
     clippy,
     test-unit,
@@ -38,6 +46,9 @@ step fmt-rust [all-rust]:
 
 step fmt-cimple [./ci.cimple]:
   $ cimple fmt --check ci.cimple
+
+step llms-full [docs-bundle]:
+  $ python3 scripts/build_llms_full.py --check
 
 step cargo-deny [./Cargo.toml, ./crates/agent/Cargo.toml, ./Cargo.lock, ./deny.toml]:
   $ cargo deny check
