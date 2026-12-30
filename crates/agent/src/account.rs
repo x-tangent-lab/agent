@@ -25,11 +25,13 @@ pub enum AuthMode {
     Subscription,
     /// Authenticated with a pay-as-you-go API key (allowed, but discouraged).
     ApiKey {
+        /// Environment variable supplying the API key, when known.
         #[cfg_attr(
             feature = "serde",
             serde(default, skip_serializing_if = "Option::is_none")
         )]
         source: Option<String>,
+        /// Advisory warning explaining why subscription logins are preferred.
         warning: String,
     },
     /// Not signed in.
@@ -40,6 +42,7 @@ pub enum AuthMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CliStatus {
+    /// CLI that was probed.
     pub cli: Cli,
     /// Program path or binary name checked.
     pub program: PathBuf,
@@ -95,11 +98,13 @@ pub enum Outcome {
     Limits(Vec<Limit>),
     /// Authenticated with a pay-as-you-go API key (allowed, but discouraged).
     ApiKey {
+        /// Environment variable supplying the API key, when known.
         #[cfg_attr(
             feature = "serde",
             serde(default, skip_serializing_if = "Option::is_none")
         )]
         source: Option<String>,
+        /// Advisory warning explaining why subscription logins are preferred.
         warning: String,
     },
 }

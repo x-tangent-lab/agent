@@ -23,12 +23,15 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SessionInfo {
+    /// Conversation identifier used for resuming, forking, or deleting.
     pub id: String,
+    /// Session title or summary derived from the CLI or first prompt.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub title: Option<String>,
+    /// Working directory where the session ran, when recorded.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
@@ -58,7 +61,9 @@ pub struct SessionInfo {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Transcript {
+    /// Summary metadata for the saved session.
     pub info: SessionInfo,
+    /// Chronological user/agent turns recorded in the session.
     pub turns: Vec<Turn>,
 }
 
@@ -85,6 +90,7 @@ pub struct Turn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SessionFiles {
+    /// Identifier of the session whose files were inspected.
     pub id: String,
     /// Existing files and directories owned by this session under the home
     /// folder.

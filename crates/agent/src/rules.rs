@@ -13,6 +13,7 @@ pub enum Permissions {
     /// in a one-shot run, where nobody answers. With no rule, the agent may
     /// not even read the files of its folder.
     Restricted {
+        /// Permission rules evaluated with strictest-wins precedence.
         rules: Vec<Rule>,
         /// Whether the agent may search the web. A search is allowed or
         /// denied, and never asked: some CLIs cannot ask before one.
@@ -37,7 +38,9 @@ impl Default for Permissions {
 /// A rule: the actions it covers, and what it decides for them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
+    /// Action kind and optional target covered by this rule.
     pub covers: Covers,
+    /// Decision returned when this rule covers an action.
     pub decision: Ruling,
 }
 
@@ -65,7 +68,9 @@ pub enum Covers {
     Fetch(Option<String>),
     /// Using a tool of this MCP server, or this one tool of it.
     Mcp {
+        /// Optional MCP server name; `None` matches any server.
         server: Option<String>,
+        /// Optional MCP tool name; `None` matches any tool on the server.
         tool: Option<String>,
     },
 }
@@ -76,8 +81,11 @@ pub enum Covers {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Ruling {
+    /// Allow the action without prompting.
     Allow,
+    /// Ask the caller in a chat, or deny in a one-shot run.
     Ask,
+    /// Deny the action immediately.
     Deny,
 }
 
@@ -100,7 +108,12 @@ pub enum Action {
     /// To search the web for this.
     Search(String),
     /// To use this tool of this MCP server.
-    Mcp { server: String, tool: String },
+    Mcp {
+        /// Name of the MCP server.
+        server: String,
+        /// Name of the tool on that MCP server.
+        tool: String,
+    },
     /// To use a tool of the CLI's own that is none of these, which has
     /// this name.
     Other(String),
