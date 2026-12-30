@@ -1903,6 +1903,11 @@ fn mcp_servers_fork_output_schema_and_antigravity_screen_effort() {
     let codex_screen = Cli::Codex.screen(&conv).unwrap();
     assert_eq!(codex_screen[0], "fork");
     assert_eq!(codex_screen.last().map(String::as_str), Some("orig"));
+    let bad_codex_resume = Conversation {
+        resume: Some("--all".into()),
+        ..Conversation::default()
+    };
+    assert!(Cli::Codex.screen(&bad_codex_resume).is_err());
     assert!(codex_screen.iter().any(|arg| {
         arg == concat!(
             r#"--config=mcp_servers={"local"={command="npx",args=["-y","srv"],env={"K"="V"}},"#,
@@ -2360,4 +2365,97 @@ fn mid_chat_model_and_effort_switching_works_across_clis() {
         json!({"jsonrpc": "2.0", "id": change_e[0]["id"], "result": {}}),
     );
     assert_eq!(r2[0]["method"], "session/prompt");
+
+    // A rejected mid-chat config change while a turn with a pending permission
+    // is active surfaces as `Event::Other` without cancelling the pending
+    // permission or ending the live turn.
+    let (perm_events, _) = read(
+        &mut agy,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "session/request_permission",
+            "params": {
+                "toolCall": {"name": "run_command", "rawInput": {"CommandLine": "rm -r build"}},
+                "options": [
+                    {"optionId": "allow", "kind": "allow_once"},
+                    {"optionId": "deny", "kind": "reject_once"}
+                ]
+            }
+        }),
+    );
+    assert!(matches!(perm_events[0], Event::Permission { ref id, .. } if id == "99"));
+    let bad_change = messages(&agy.set_model("nonexistent-model"));
+    let (err_events, _) = read(
+        &mut agy,
+        json!({
+            "jsonrpc": "2.0",
+            "id": bad_change[0]["id"],
+            "error": {"code": -32602, "message": "unknown model"}
+        }),
+    );
+    assert_eq!(err_events.len(), 1);
+    assert!(matches!(err_events[0], Event::Other(_)));
+    let answered = messages(&agy.answer("99", Decision::Deny));
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0]["result"]["outcome"]["optionId"], "deny");
+
+    // Concurrent Codex MCP calls to distinct tools on the same server fail
+    // closed instead of arbitrarily attributing the approval to an allowed tool.
+    let mcp_conv = Conversation {
+        permissions: Permissions::Restricted {
+            rules: vec![
+                Rule {
+                    covers: Covers::Mcp {
+                        server: Some("db".into()),
+                        tool: Some("read_rows".into()),
+                    },
+                    decision: Ruling::Allow,
+                },
+                Rule {
+                    covers: Covers::Mcp {
+                        server: Some("db".into()),
+                        tool: Some("drop_table".into()),
+                    },
+                    decision: Ruling::Deny,
+                },
+            ],
+            search: false,
+            subagents: false,
+        },
+        ..Conversation::default()
+    };
+    let mut codex_mcp = Session::new(Cli::Codex, Mode::Chat, &mcp_conv, Path::new(FOLDER));
+    let _ = codex_mcp.opening();
+    read(
+        &mut codex_mcp,
+        json!({"id": 1, "result": {"thread": {"id": "t-mcp"}}}),
+    );
+    read(
+        &mut codex_mcp,
+        json!({"method": "item/started", "params": {"item": {"id": "m1", "type": "mcpToolCall", "server": "db", "tool": "read_rows"}}}),
+    );
+    read(
+        &mut codex_mcp,
+        json!({"method": "item/started", "params": {"item": {"id": "m2", "type": "mcpToolCall", "server": "db", "tool": "drop_table"}}}),
+    );
+    let (ev, rep) = read(
+        &mut codex_mcp,
+        json!({
+            "id": 7,
+            "method": "mcpServer/elicitation/request",
+            "params": {"serverName": "db", "_meta": {"codex_approval_kind": "mcp_tool_call"}}
+        }),
+    );
+    assert!(
+        rep.is_empty(),
+        "ambiguous concurrent MCP call must not auto-allow"
+    );
+    assert!(matches!(
+        &ev[0],
+        Event::Permission {
+            action: Action::Mcp { server, tool },
+            ..
+        } if server == "db" && tool.is_empty()
+    ));
 }

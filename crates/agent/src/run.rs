@@ -37,6 +37,7 @@ use crate::{
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct Run {
+    /// The coding agent CLI to run.
     pub cli: Cli,
     /// The program of the CLI: a path, or a name that is looked for where
     /// the system looks for programs. `None` is the one that its makers
@@ -65,6 +66,7 @@ pub struct Run {
     /// then takes what the caller asks for through a [`Speaker`].
     #[cfg_attr(feature = "serde", serde(default))]
     pub prompt: Option<String>,
+    /// Conversation settings passed when opening the session or screen.
     #[cfg_attr(feature = "serde", serde(default))]
     pub conversation: Conversation,
 }
@@ -83,12 +85,19 @@ pub enum Request {
     /// The answer to the request for a permission that an
     /// [`Event::Permission`] carried, with the id it had. It does nothing
     /// when no request with this id waits for an answer.
-    Answer { request: String, decision: Decision },
+    Answer {
+        /// Identifier from the matching [`Event::Permission`].
+        request: String,
+        /// Caller's permission decision.
+        decision: Decision,
+    },
     /// The reply to questions that an [`Event::Question`] carried, with the
     /// id it had. `answers` maps each question's id to its chosen option(s)
     /// or free-form text; `None` declines the question.
     Reply {
+        /// Identifier from the matching [`Event::Question`].
         request: String,
+        /// Answers keyed by question id, or `None` to decline.
         #[cfg_attr(feature = "serde", serde(default))]
         answers: Option<BTreeMap<String, Vec<String>>>,
     },
@@ -349,13 +358,11 @@ impl Run {
     }
 
     /// Effective home folder for this run: explicit `home`, or the process's
-    /// `HOME` / `USERPROFILE`.
+    /// `HOME`.
     pub(crate) fn effective_home(&self) -> Option<PathBuf> {
-        self.home.clone().or_else(|| {
-            env::var_os("HOME")
-                .or_else(|| env::var_os("USERPROFILE"))
-                .map(PathBuf::from)
-        })
+        self.home
+            .clone()
+            .or_else(|| env::var_os("HOME").map(PathBuf::from))
     }
 
     /// Name of the first active (non-empty) API-key environment variable for

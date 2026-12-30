@@ -3,6 +3,7 @@
     not(feature = "run"),
     doc = "Speak to the CLI of a coding agent through one interface."
 )]
+#![warn(missing_docs)]
 
 mod account;
 mod antigravity;
@@ -40,9 +41,17 @@ pub use crate::sessions::{
 #[derive(Debug)]
 pub enum Error {
     /// This CLI needs a home folder of its own before its program starts.
-    MissingHome { cli: Cli },
+    MissingHome {
+        /// The CLI whose configuration files require an isolated home folder.
+        cli: Cli,
+    },
     /// This CLI's own screen does not support an option of the conversation.
-    UnsupportedScreen { cli: Cli, reason: String },
+    UnsupportedScreen {
+        /// The CLI whose interactive screen rejected the option.
+        cli: Cli,
+        /// Human-readable reason explaining the unsupported option.
+        reason: String,
+    },
     /// An account errand failed for this reason.
     ErrandFailed(String),
     /// An operating-system or I/O operation failed.
@@ -120,7 +129,8 @@ impl Cli {
     pub fn screen(self, conversation: &Conversation) -> Result<Vec<String>, Error> {
         match self {
             Cli::ClaudeCode => Ok(claude::options(conversation)),
-            Cli::Codex => Ok(codex::screen(conversation)),
+            Cli::Codex => codex::screen(conversation)
+                .map_err(|reason| Error::UnsupportedScreen { cli: self, reason }),
             Cli::Antigravity => antigravity::screen(conversation)
                 .map_err(|reason| Error::UnsupportedScreen { cli: self, reason }),
         }
@@ -209,12 +219,15 @@ pub enum Stream {
 pub enum McpServer {
     /// A local MCP server launched over standard input and output.
     Stdio {
+        /// Executable name or path for the MCP server process.
         command: String,
+        /// Command-line arguments passed to the MCP server.
         #[cfg_attr(
             feature = "serde",
             serde(default, skip_serializing_if = "Vec::is_empty")
         )]
         args: Vec<String>,
+        /// Environment variables set for the MCP server process.
         #[cfg_attr(
             feature = "serde",
             serde(default, skip_serializing_if = "BTreeMap::is_empty")
@@ -223,7 +236,9 @@ pub enum McpServer {
     },
     /// A remote MCP server reached over streamable HTTP.
     Http {
+        /// Endpoint URL of the remote MCP server.
         url: String,
+        /// Additional HTTP headers sent with each request.
         #[cfg_attr(
             feature = "serde",
             serde(default, skip_serializing_if = "BTreeMap::is_empty")
@@ -262,6 +277,7 @@ pub struct Conversation {
     /// Optional JSON Schema constraining the agent's final response.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub output_schema: Option<Value>,
+    /// What the agent may do without asking during the conversation.
     pub permissions: Permissions,
     /// The tokens that the conversation used before, for one that is
     /// resumed: what the last [`Event::Usage`] of its earlier runs said.
@@ -274,6 +290,7 @@ pub struct Conversation {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Message {
+    /// Ordered text and image blocks making up the message.
     pub content: Vec<Content>,
 }
 
@@ -296,7 +313,12 @@ pub enum Content {
     Text(String),
     /// An inline image as base64-encoded bytes and MIME media type (for
     /// example `"image/png"`).
-    Image { data: String, media_type: String },
+    Image {
+        /// Standard base64-encoded image bytes.
+        data: String,
+        /// MIME media type of the image (such as `"image/png"`).
+        media_type: String,
+    },
 }
 
 impl Content {
@@ -339,12 +361,14 @@ fn encode_base64(bytes: &[u8]) -> String {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum Decision {
+    /// Allow this single request.
     Allow,
     /// Allow, and allow the same action from now on, for as long as the
     /// session lasts, without asking. An action that does not name what it
     /// acts on, such as the use of a tool of the CLI's own, is allowed this
     /// once.
     AllowAlways,
+    /// Deny this request.
     Deny,
 }
 
@@ -368,10 +392,15 @@ pub enum Event {
     /// The agent starts to use a tool. `action` classifies the call in shared
     /// terms across all CLIs; `name` and `input` keep the CLI's own tool call.
     ToolCall {
+        /// Identifier matching the subsequent [`Event::ToolResult`].
         id: String,
+        /// Unified action classification shared across all CLIs.
         action: Action,
+        /// Tool name as reported by the CLI.
         name: String,
+        /// Raw tool input payload as reported by the CLI.
         input: Value,
+        /// Structured file edits associated with this tool call, if any.
         #[cfg_attr(
             feature = "serde",
             serde(default, skip_serializing_if = "Vec::is_empty")
@@ -381,29 +410,41 @@ pub enum Event {
     /// The use of a tool ended. A [`Event::ToolCall`] with the same id
     /// came before.
     ToolResult {
+        /// Identifier of the matching [`Event::ToolCall`].
         id: String,
+        /// Text output or error message returned by the tool.
         output: String,
+        /// Whether the tool invocation failed or was refused.
         failed: bool,
     },
     /// The agent asks whether it may do something that the rules ask for,
     /// and waits for [`Session::answer`] with this id. The tool and its
     /// input are the ones of its CLI, to show.
     Permission {
+        /// Identifier to pass back to [`Session::answer`].
         id: String,
+        /// Unified action requested by the agent.
         action: Action,
+        /// Native tool name as reported by the CLI.
         tool: String,
+        /// Native tool input payload as reported by the CLI.
         input: Value,
     },
     /// The agent asks the caller one or more questions and waits for
     /// [`Session::reply`] with this id.
     Question {
+        /// Identifier to pass back to [`Session::reply`].
         id: String,
+        /// Ordered questions presented to the caller.
         questions: Vec<Question>,
     },
     /// A pending permission or question request was cancelled by the CLI
     /// (mid-turn, on interrupt, or when its turn ended) and no longer waits
     /// for an answer or reply.
-    Cancelled { request: String },
+    Cancelled {
+        /// Identifier of the cancelled permission or question request.
+        request: String,
+    },
     /// The tokens that the conversation used so far, from its start,
     /// earlier runs of its program included.
     Usage(Usage),
@@ -450,7 +491,9 @@ pub struct Question {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct QuestionOption {
+    /// Display label and answer value for this option.
     pub label: String,
+    /// Optional explanatory description of this option.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
@@ -462,12 +505,15 @@ pub struct QuestionOption {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Diff {
+    /// File path affected by the edit.
     pub path: PathBuf,
+    /// Previous text replaced by the edit, when reported.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub old: Option<String>,
+    /// New text written by the edit, when reported.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
@@ -488,6 +534,7 @@ pub struct Diff {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum End {
+    /// The turn completed normally.
     Done,
     /// The caller interrupted it.
     Interrupted,
@@ -567,11 +614,13 @@ pub struct Context {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Plan {
+    /// Optional summary or rationale accompanying the plan.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub explanation: Option<String>,
+    /// Ordered steps in the plan.
     pub steps: Vec<Step>,
 }
 
@@ -579,7 +628,9 @@ pub struct Plan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Step {
+    /// Human-readable description of the step.
     pub description: String,
+    /// Current progress state of the step.
     pub status: StepStatus,
 }
 
@@ -589,10 +640,15 @@ pub struct Step {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum StepStatus {
+    /// Not started yet.
     Pending,
+    /// Currently being worked on.
     InProgress,
+    /// Finished successfully.
     Done,
+    /// Skipped or cancelled.
     Skipped,
+    /// Ended in failure.
     Failed,
 }
 
@@ -639,6 +695,7 @@ pub struct Limit {
 /// What a program said, and what to write back to it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reading {
+    /// Normalized events produced by the bytes just read.
     pub events: Vec<Event>,
     /// Bytes to write to the program's input, if any.
     pub reply: Vec<u8>,

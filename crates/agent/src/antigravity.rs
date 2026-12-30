@@ -146,13 +146,7 @@ fn files(permissions: &Permissions) -> Vec<(PathBuf, Vec<u8>)> {
     let settings = json!({"toolPermission": "strict"});
     let deny_cmd = |reason: &str| {
         let denied = json!({"decision": "deny", "reason": reason});
-        // POSIX shells strip single quotes around JSON; `cmd.exe` on Windows
-        // prints single quotes literally, so omit them there.
-        if cfg!(windows) {
-            format!("echo {denied}")
-        } else {
-            format!("echo '{denied}'")
-        }
+        format!("echo '{denied}'")
     };
     let hook = |matcher: &str, command: String| json!({"PreToolUse": [{"matcher": matcher, "hooks": [{"type": "command", "command": command}]}]});
     let mut hooks = serde_json::Map::new();
@@ -180,13 +174,9 @@ fn files(permissions: &Permissions) -> Vec<(PathBuf, Vec<u8>)> {
             ),
         );
         let deny_input = deny_cmd("Sending input to background tasks is not allowed.");
-        let task_input_cmd = if cfg!(windows) {
-            format!("findstr /i \"send_input\" >nul && {deny_input} || echo {{}}")
-        } else {
-            format!(
-                "grep -q '\"[Aa]ction\"[[:space:]]*:[[:space:]]*\"send_input\"' && {deny_input} || echo '{{}}'"
-            )
-        };
+        let task_input_cmd = format!(
+            "grep -q '\"[Aa]ction\"[[:space:]]*:[[:space:]]*\"send_input\"' && {deny_input} || echo '{{}}'"
+        );
         hooks.insert(
             "no-task-input".to_owned(),
             hook("manage_task", task_input_cmd),
@@ -565,6 +555,14 @@ impl Sessions {
                     Sent::Prompt => self.ended(events),
                     Sent::Change => {
                         self.unsettled = self.unsettled.saturating_sub(1);
+                        if self.running > 0 {
+                            // A turn is still running and may hold pending
+                            // permission or question requests: surface the
+                            // rejected config change without ending the turn.
+                            events.push(Event::Other(message.clone()));
+                            self.release(replies);
+                            return;
+                        }
                         self.waiting.clear();
                         self.interrupt_waits = false;
                     }
