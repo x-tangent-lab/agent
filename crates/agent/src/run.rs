@@ -349,13 +349,11 @@ impl Run {
     }
 
     /// Effective home folder for this run: explicit `home`, or the process's
-    /// `HOME` / `USERPROFILE`.
+    /// `HOME`.
     pub(crate) fn effective_home(&self) -> Option<PathBuf> {
-        self.home.clone().or_else(|| {
-            env::var_os("HOME")
-                .or_else(|| env::var_os("USERPROFILE"))
-                .map(PathBuf::from)
-        })
+        self.home
+            .clone()
+            .or_else(|| env::var_os("HOME").map(PathBuf::from))
     }
 
     /// Name of the first active (non-empty) API-key environment variable for

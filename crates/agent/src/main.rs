@@ -7,7 +7,6 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::{self, BufRead, Write};
-#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{ExitCode, ExitStatus};
@@ -447,9 +446,7 @@ fn validate_rule(keys: &RuleKeysArg) -> Result<(), String> {
 impl CliArgs {
     fn into_parts(self) -> (Run, Subcommand) {
         let program = self.program.map(|written| {
-            let is_path =
-                written.text.contains('/') || (cfg!(windows) && written.text.contains('\\'));
-            if is_path {
+            if written.text.contains('/') {
                 written.resolve()
             } else {
                 PathBuf::from(written.text)
@@ -616,10 +613,11 @@ fn failed(run: &Run, error: AgentError) -> String {
 
 /// The status to end with, which says how the program ended.
 fn status(ended: ExitStatus) -> u8 {
-    let exited = ended.code().map(exit::exited);
-    #[cfg(unix)]
-    let exited = exited.or_else(|| ended.signal().map(exit::signaled));
-    exited.unwrap_or(exit::FAILED)
+    ended
+        .code()
+        .map(exit::exited)
+        .or_else(|| ended.signal().map(exit::signaled))
+        .unwrap_or(exit::FAILED)
 }
 
 /// Reads the requests of a chat on the input of the command, one on each
